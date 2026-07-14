@@ -86,9 +86,10 @@ type ContentBlock = Annotated[
 
 class ClaudeMessage(_StrictInvokeModel):
     role: MessageRole
-    content: Annotated[str, Field(min_length=1)] | Annotated[
-        tuple[ContentBlock, ...], Field(min_length=1)
-    ]
+    content: (
+        Annotated[str, Field(min_length=1)]
+        | Annotated[tuple[ContentBlock, ...], Field(min_length=1)]
+    )
 
     @property
     def blocks(self) -> tuple[ContentBlock, ...]:
@@ -125,9 +126,9 @@ class ClaudeToolDefinition(_StrictInvokeModel):
     cache_control: NativeCacheControl | None = None
 
 
-type ClaudeSystemContent = Annotated[str, Field(min_length=1)] | Annotated[
-    tuple[TextBlock, ...], Field(min_length=1)
-]
+type ClaudeSystemContent = (
+    Annotated[str, Field(min_length=1)] | Annotated[tuple[TextBlock, ...], Field(min_length=1)]
+)
 
 
 class ToolChoiceAuto(_StrictInvokeModel):
@@ -277,9 +278,7 @@ def native_prompt_blocks(request: ClaudeMessagesRequest) -> tuple[NativePromptBl
             pass
         case str() as system:
             blocks.append(
-                NativePromptBlock(
-                    prompt_bytes=_json_bytes({"content": system, "scope": "system"})
-                )
+                NativePromptBlock(prompt_bytes=_json_bytes({"content": system, "scope": "system"}))
             )
         case tuple() as system_blocks:
             blocks.extend(_text_prompt_block("system", block) for block in system_blocks)
@@ -402,11 +401,13 @@ def _message_prompt_block(role: MessageRole, block: ContentBlock) -> NativePromp
                 ),
                 cache_control=tool_use.cache_control,
             )
-        case ToolResultBlock(
-            content=content,
-            is_error=is_error,
-            tool_use_id=tool_use_id,
-        ) as tool_result:
+        case (
+            ToolResultBlock(
+                content=content,
+                is_error=is_error,
+                tool_use_id=tool_use_id,
+            ) as tool_result
+        ):
             return NativePromptBlock(
                 prompt_bytes=_json_bytes(
                     {

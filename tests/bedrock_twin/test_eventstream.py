@@ -126,8 +126,7 @@ def test_route_corpus_has_native_and_normalized_stream_semantics() -> None:
 
     # Then: native chunks and Converse text/tool/usage metadata retain route-specific order.
     assert tuple(message.payload for message in native)[1] == (
-        b'{"delta":{"text":"TWIN_OK","type":"text_delta"},'
-        b'"index":0,"type":"content_block_delta"}'
+        b'{"delta":{"text":"TWIN_OK","type":"text_delta"},"index":0,"type":"content_block_delta"}'
     )
     assert tuple(message.headers[1].value for message in converse) == (
         "messageStart",
@@ -141,9 +140,10 @@ def test_route_corpus_has_native_and_normalized_stream_semantics() -> None:
     assert b'"usage":{"cacheReadInputTokens":0,"cacheWriteInputTokens":0,"inputTokens":12,' in (
         converse[-1].payload
     )
-    assert by_name["converse-stream"].wire_bytes == (
-        EVENTSTREAM_ROOT / "converse-stream.bin"
-    ).read_bytes()
+    assert (
+        by_name["converse-stream"].wire_bytes
+        == (EVENTSTREAM_ROOT / "converse-stream.bin").read_bytes()
+    )
 
 
 def test_one_byte_feeds_match_whole_buffer_decode() -> None:
@@ -285,9 +285,7 @@ def test_missing_pseudo_headers_are_rejected(headers: tuple[Header, ...], reason
         _ = encode_message(message)
 
 
-@pytest.mark.parametrize(
-    ("kind", "value"), [(HeaderType.STRING, ""), (HeaderType.BYTE_ARRAY, b"")]
-)
+@pytest.mark.parametrize(("kind", "value"), [(HeaderType.STRING, ""), (HeaderType.BYTE_ARRAY, b"")])
 def test_encoder_rejects_empty_variable_header_values(kind: HeaderType, value: str | bytes) -> None:
     # Given: a Smithy variable-value header with zero encoded bytes.
     message = EventMessage((*_event_message().headers, Header("x", kind, value)), b"")

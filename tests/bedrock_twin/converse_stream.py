@@ -85,9 +85,7 @@ def build_converse_stream(completion: ConverseCompletion) -> tuple[ConverseStrea
             ConverseStreamEvent(
                 name="metadata",
                 payload=ConverseJsonObject.model_validate_json(
-                    completion.model_dump_json(
-                        by_alias=True, exclude={"output", "stop_reason"}
-                    )
+                    completion.model_dump_json(by_alias=True, exclude={"output", "stop_reason"})
                 ).root,
             ),
         )

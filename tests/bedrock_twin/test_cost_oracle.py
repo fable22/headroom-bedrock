@@ -308,9 +308,7 @@ def test_inconsistent_unsupported_one_hour_ttl_is_rejected() -> None:
 
     # When / Then
     with pytest.raises(CostInputError):
-        _ = oracle.compare(
-            CostOracleInput(raw_usage=unsupported, compressed_usage=unsupported)
-        )
+        _ = oracle.compare(CostOracleInput(raw_usage=unsupported, compressed_usage=unsupported))
 
 
 def test_pricing_notes_are_inert_data_even_when_misleading(tmp_path: Path) -> None:

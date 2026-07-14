@@ -25,11 +25,7 @@ from tests.bedrock_twin.converse_models import (
 )
 
 FIXTURE_ROOT = (
-    Path(__file__).parents[1]
-    / "parity"
-    / "fixtures"
-    / "bedrock_contracts"
-    / "litellm_converse"
+    Path(__file__).parents[1] / "parity" / "fixtures" / "bedrock_contracts" / "litellm_converse"
 )
 
 

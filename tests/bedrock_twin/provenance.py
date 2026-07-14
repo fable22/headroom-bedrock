@@ -33,9 +33,7 @@ class RedactionReceipt(BaseModel):
     redacted_paths: tuple[str, ...] = Field(min_length=1)
 
 
-def validate_redaction(
-    headers: tuple[RedactedHeader, ...], receipt: RedactionReceipt
-) -> None:
+def validate_redaction(headers: tuple[RedactedHeader, ...], receipt: RedactionReceipt) -> None:
     sensitive_headers = tuple(
         header for header in headers if header.name.casefold() in SENSITIVE_HEADER_NAMES
     )

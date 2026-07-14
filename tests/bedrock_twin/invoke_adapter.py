@@ -231,9 +231,7 @@ def _native_body(model_path: str, usage: UsageLedger) -> bytes:
 
 
 def _native_usage_json(usage: UsageLedger) -> str:
-    cache_creation_tokens = (
-        usage.cache_write_5m_input_tokens + usage.cache_write_1h_input_tokens
-    )
+    cache_creation_tokens = usage.cache_write_5m_input_tokens + usage.cache_write_1h_input_tokens
     return (
         "{"
         '"cache_creation":{'
@@ -310,9 +308,7 @@ def _chunk(payload: JsonObject) -> bytes:
 
 def _error_response(status_code: int, code: str) -> InvokeErrorResponse:
     message = (
-        "synthetic validation failure"
-        if code == "ValidationException"
-        else "synthetic throttle"
+        "synthetic validation failure" if code == "ValidationException" else "synthetic throttle"
     )
     payload = json.dumps(
         {"__type": code, "message": message},

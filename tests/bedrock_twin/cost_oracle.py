@@ -82,8 +82,7 @@ class CostOracle:
             compressed_cache_discount - self._cache_discount(raw)
         )
         billed_token_equivalent = (
-            compressed_bill
-            / (Decimal(self.price.uncached_input_per_1k) / Decimal(1000))
+            compressed_bill / (Decimal(self.price.uncached_input_per_1k) / Decimal(1000))
         ).quantize(self.billed_token_quantum, rounding=ROUND_HALF_UP)
         return CostResult(
             formula_version=COST_FORMULA_VERSION,

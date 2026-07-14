@@ -20,8 +20,7 @@ def _event(*, sequence: int, at: int) -> str:
 
 def _ledger_payload(events: tuple[str, ...]) -> str:
     return (
-        '{"policy_version":"bedrock-cache-policy/v1","entries":[],"events":['
-        f'{",".join(events)}]}}'
+        f'{{"policy_version":"bedrock-cache-policy/v1","entries":[],"events":[{",".join(events)}]}}'
     )
 
 

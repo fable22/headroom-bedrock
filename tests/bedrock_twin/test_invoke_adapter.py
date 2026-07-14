@@ -433,8 +433,7 @@ def test_native_prompt_blocks_order_tools_system_then_messages() -> None:
 def test_max_tokens_is_required_at_the_native_boundary() -> None:
     # Given: a Claude Messages request without the required generation limit.
     payload = (
-        b'{"anthropic_version":"bedrock-2023-05-31",'
-        b'"messages":[{"role":"user","content":"ok"}]}'
+        b'{"anthropic_version":"bedrock-2023-05-31","messages":[{"role":"user","content":"ok"}]}'
     )
 
     # When: the strict native boundary parses the request.

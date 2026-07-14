@@ -55,9 +55,7 @@ class ModelPrice(_StrictPricingModel):
         uncached = Decimal(self.uncached_input_per_1k)
         write_5m = Decimal(self.cache_write_5m_per_1k)
         write_1h = (
-            Decimal(self.cache_write_1h_per_1k)
-            if self.cache_write_1h_per_1k is not None
-            else None
+            Decimal(self.cache_write_1h_per_1k) if self.cache_write_1h_per_1k is not None else None
         )
         cache_read = Decimal(self.cache_read_per_1k)
         output = Decimal(self.output_per_1k)
