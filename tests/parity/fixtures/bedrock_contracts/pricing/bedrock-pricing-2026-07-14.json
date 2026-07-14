@@ -1,0 +1,41 @@
+{
+  "schema_version": "bedrock-pricing/v1",
+  "provenance_class": "synthetic-contract",
+  "tracker_url": "https://github.com/fable22/headroom-bedrock/issues/4",
+  "source_url": "https://aws.amazon.com/bedrock/pricing/",
+  "prompt_caching_source_url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html",
+  "effective_date": "2026-07-14",
+  "currency": "USD",
+  "rate_unit": "per_1k_tokens",
+  "money_quantum": "0.000000001",
+  "billed_token_quantum": "0.001",
+  "prices": [
+    {
+      "model": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "region": "us-east-1",
+      "uncached_input_per_1k": "0.003000",
+      "cache_write_5m_per_1k": "0.003750",
+      "cache_write_1h_per_1k": "0.006000",
+      "cache_read_per_1k": "0.000300",
+      "output_per_1k": "0.015000",
+      "request_price": "0.000000000"
+    },
+    {
+      "model": "anthropic.claude-sonnet-4-6",
+      "region": "us-east-1",
+      "uncached_input_per_1k": "0.003000",
+      "cache_write_5m_per_1k": "0.003750",
+      "cache_write_1h_per_1k": null,
+      "cache_read_per_1k": "0.000300",
+      "output_per_1k": "0.015000",
+      "request_price": "0.000000000"
+    }
+  ],
+  "notes": [
+    "Rates are USD per 1,000 tokens.",
+    "The effective date is this committed snapshot's access date, not a claim that AWS publishes a tariff effective date.",
+    "The 5-minute write, 1-hour write, and cache-read rates are 1.25x, 2x, and 0.1x the uncached input rate.",
+    "Claude Sonnet 4.5 supports 5-minute and 1-hour cache writes; Claude Sonnet 4.6 supports only 5-minute writes in the cited prompt-caching matrix.",
+    "Pricing notes are inert provenance data and never alter parsed rates."
+  ]
+}

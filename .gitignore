@@ -220,6 +220,7 @@ dmypy.json
 
 # pyright
 pyrightconfig.json
+!tests/bedrock_twin/pyrightconfig.json
 
 # Editor backup files
 *~
@@ -244,6 +245,7 @@ headroom-managed/
 
 # uv lockfile: regenerated locally; not committed
 uv.lock
+!tests/bedrock_twin/uv.lock
 
 # Rust extension `.so` symlinks placed by `scripts/build_rust_extension.sh`
 # into the `headroom/` package dir for local development. The real binary

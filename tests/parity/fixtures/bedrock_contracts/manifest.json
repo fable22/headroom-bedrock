@@ -1,0 +1,13 @@
+{
+  "schema_version": "bedrock-contract/v1",
+  "fixtures": [
+    {
+      "fixture_id": "IM-01",
+      "path": "IM-01.json"
+    },
+    {
+      "fixture_id": "CV-01",
+      "path": "CV-01.json"
+    }
+  ]
+}

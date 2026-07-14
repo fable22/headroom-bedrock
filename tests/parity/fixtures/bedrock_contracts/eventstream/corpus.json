@@ -1,0 +1,157 @@
+{
+  "schema_version": "bedrock-contract-eventstream/v1",
+  "provenance_class": "synthetic-contract",
+  "streams": [
+    {
+      "name": "invoke-model-with-response-stream",
+      "route": "invoke_model_with_response_stream",
+      "filename": "invoke-model-with-response-stream.bin",
+      "events": [
+        {
+          "kind": "event",
+          "name": "chunk",
+          "payload": {
+            "type": "message_start",
+            "message": {
+              "id": "twin-message",
+              "type": "message",
+              "role": "assistant",
+              "content": [],
+              "model": "synthetic.claude",
+              "usage": {
+                "input_tokens": 12,
+                "output_tokens": 0
+              }
+            }
+          }
+        },
+        {
+          "kind": "event",
+          "name": "chunk",
+          "payload": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+              "type": "text_delta",
+              "text": "TWIN_OK"
+            }
+          }
+        },
+        {
+          "kind": "event",
+          "name": "chunk",
+          "payload": {
+            "type": "message_delta",
+            "delta": {
+              "stop_reason": "end_turn"
+            },
+            "usage": {
+              "output_tokens": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "converse-stream",
+      "route": "converse_stream",
+      "filename": "converse-stream.bin",
+      "events": [
+        {
+          "kind": "event",
+          "name": "messageStart",
+          "payload": {
+            "role": "assistant"
+          }
+        },
+        {
+          "kind": "event",
+          "name": "contentBlockDelta",
+          "payload": {
+            "contentBlockIndex": 0,
+            "delta": {
+              "text": "TWIN_OK"
+            }
+          }
+        },
+        {
+          "kind": "event",
+          "name": "contentBlockStart",
+          "payload": {
+            "contentBlockIndex": 1,
+            "start": {
+              "toolUse": {
+                "toolUseId": "tool-1",
+                "name": "lookup"
+              }
+            }
+          }
+        },
+        {
+          "kind": "event",
+          "name": "contentBlockDelta",
+          "payload": {
+            "contentBlockIndex": 1,
+            "delta": {
+              "toolUse": {
+                "input": "{\"query\":\"weather\"}"
+              }
+            }
+          }
+        },
+        {
+          "kind": "event",
+          "name": "contentBlockStop",
+          "payload": {
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "kind": "event",
+          "name": "messageStop",
+          "payload": {
+            "stopReason": "tool_use"
+          }
+        },
+        {
+          "kind": "event",
+          "name": "metadata",
+          "payload": {
+            "usage": {
+              "inputTokens": 12,
+              "outputTokens": 2,
+              "totalTokens": 14,
+              "cacheReadInputTokens": 0,
+              "cacheWriteInputTokens": 0
+            },
+            "metrics": {
+              "latencyMs": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "errors",
+      "route": "error_stream",
+      "filename": "errors.bin",
+      "events": [
+        {
+          "kind": "exception",
+          "name": "validationException",
+          "payload": {
+            "message": "synthetic validation failure"
+          }
+        },
+        {
+          "kind": "error",
+          "name": "InternalError",
+          "error_message": "synthetic internal failure",
+          "payload": {
+            "message": "synthetic internal failure"
+          }
+        }
+      ]
+    }
+  ]
+}

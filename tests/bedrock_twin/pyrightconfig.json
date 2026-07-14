@@ -1,0 +1,10 @@
+{
+  "include": ["."],
+  "exclude": [".venv", "**/__pycache__"],
+  "extraPaths": ["../.."],
+  "pythonVersion": "3.13",
+  "typeCheckingMode": "all",
+  "reportMissingParameterType": "error",
+  "reportPrivateUsage": "error",
+  "reportUnusedVariable": "error"
+}
