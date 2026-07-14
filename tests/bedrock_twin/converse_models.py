@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Final, Literal, Self, override
+from typing import ClassVar, Literal, Self, override
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError, model_validator
 
 from tests.bedrock_twin.cache_policy import CacheTtl, ConverseCachePoint  # noqa: TC001
 from tests.bedrock_twin.models import JsonObject, JsonValue
@@ -12,6 +12,10 @@ from tests.bedrock_twin.models import JsonObject, JsonValue
 
 class StrictConverseModel(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class ConverseJsonObject(RootModel[JsonObject]):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, strict=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,10 +166,10 @@ class ConverseFixture(StrictConverseModel):
     stream_events: tuple[JsonObject, ...] = Field(default=(), alias="streamEvents")
 
     def request_json(self) -> bytes:
-        return JSON_OBJECT_ADAPTER.dump_json(self.request)
+        return ConverseJsonObject(self.request).model_dump_json().encode()
 
     def stream_event_json(self, index: int) -> str:
-        return JSON_OBJECT_ADAPTER.dump_json(self.stream_events[index]).decode()
+        return ConverseJsonObject(self.stream_events[index]).model_dump_json()
 
 
 class CacheDetail(StrictConverseModel):
@@ -217,13 +221,8 @@ class ConverseCompletion(StrictConverseModel):
     )
 
 
-JSON_OBJECT_ADAPTER: Final = TypeAdapter(JsonObject)
-CONVERSE_REQUEST_ADAPTER: Final = TypeAdapter(ConverseRequest)
-CONVERSE_FIXTURE_ADAPTER: Final = TypeAdapter(ConverseFixture)
-
-
 def load_converse_fixture(path: Path) -> ConverseFixture:
     try:
-        return CONVERSE_FIXTURE_ADAPTER.validate_json(path.read_text(encoding="utf-8"))
+        return ConverseFixture.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValidationError, ValidationException):
         raise ConverseFixtureError(path=path, reason="invalid_fixture") from None

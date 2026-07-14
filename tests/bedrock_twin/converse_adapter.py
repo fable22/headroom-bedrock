@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import assert_never
 
 from pydantic import ValidationError
 
@@ -19,8 +18,6 @@ from tests.bedrock_twin.cache_policy import (
 )
 from tests.bedrock_twin.clock import FrozenClock  # noqa: TC001
 from tests.bedrock_twin.converse_models import (
-    CONVERSE_REQUEST_ADAPTER,
-    JSON_OBJECT_ADAPTER,
     CacheDetail,
     CachePointBlock,
     CompletionMessage,
@@ -29,7 +26,6 @@ from tests.bedrock_twin.converse_models import (
     ConverseFixture,
     ConverseMetrics,
     ConverseRequest,
-    ConverseStreamEventError,
     MessageContent,
     NormalizedUsage,
     TextBlock,
@@ -38,7 +34,18 @@ from tests.bedrock_twin.converse_models import (
     ToolUseBlock,
     ValidationException,
 )
-from tests.bedrock_twin.models import JsonObject, JsonValue  # noqa: TC001
+from tests.bedrock_twin.converse_projection import project_json_fields, validate_json_pointer
+from tests.bedrock_twin.converse_stream import (
+    ConverseStreamEvent,
+    ConverseStreamResult,
+    build_converse_stream,
+)
+from tests.bedrock_twin.converse_stream import (
+    parse_stream_event as _parse_stream_event,
+)
+from tests.bedrock_twin.converse_stream import (
+    validate_converse_stream as _validate_converse_stream,
+)
 from tests.bedrock_twin.usage import UsageLedger, parse_converse_usage
 
 
@@ -58,28 +65,13 @@ class ConverseResult:
     cache_transition: LedgerTransition | None
 
 
-@dataclass(frozen=True, slots=True)
-class ConverseStreamEvent:
-    name: str
-    payload: JsonObject
-
-
-@dataclass(frozen=True, slots=True)
-class ConverseStreamResult:
-    completion: ConverseCompletion
-    events: tuple[ConverseStreamEvent, ...]
-
-
-MIN_STREAM_EVENTS = 4
-
-
 def parse_converse_request(payload: bytes) -> ConverseRequest:
     try:
-        request = CONVERSE_REQUEST_ADAPTER.validate_json(payload)
+        request = ConverseRequest.model_validate_json(payload)
     except ValidationError:
         raise ValidationException(reason="invalid_request") from None
     for pointer in request.additional_model_response_field_paths:
-        _ = _pointer_segments(pointer)
+        _ = validate_json_pointer(pointer)
     _validate_message_pairing(request)
     return request
 
@@ -114,7 +106,7 @@ def complete_converse(execution: ConverseExecution) -> ConverseResult:
         usage=usage,
         metrics=ConverseMetrics(latencyMs=fixture.expected.latency_ms),
         trace=fixture.expected.trace,
-        additionalModelResponseFields=_requested_fields(
+        additionalModelResponseFields=project_json_fields(
             fixture.expected.native_response_fields,
             execution.request.additional_model_response_field_paths,
         ),
@@ -130,123 +122,18 @@ def complete_converse(execution: ConverseExecution) -> ConverseResult:
 
 def stream_converse(execution: ConverseExecution) -> ConverseStreamResult:
     result = complete_converse(execution)
-    events: list[ConverseStreamEvent] = [
-        ConverseStreamEvent(name="messageStart", payload={"role": "assistant"})
-    ]
-    for index, content in enumerate(result.completion.output.message.content):
-        match content:
-            case TextBlock(text=text):
-                events.append(
-                    ConverseStreamEvent(
-                        name="contentBlockDelta",
-                        payload={"contentBlockIndex": index, "delta": {"text": text}},
-                    )
-                )
-            case ToolUseBlock(tool_use=tool_use):
-                events.extend(
-                    (
-                        ConverseStreamEvent(
-                            name="contentBlockStart",
-                            payload={
-                                "contentBlockIndex": index,
-                                "start": {
-                                    "toolUse": {
-                                        "toolUseId": tool_use.tool_use_id,
-                                        "name": tool_use.name,
-                                    }
-                                },
-                            },
-                        ),
-                        ConverseStreamEvent(
-                            name="contentBlockDelta",
-                            payload={
-                                "contentBlockIndex": index,
-                                "delta": {
-                                    "toolUse": {
-                                        "input": JSON_OBJECT_ADAPTER.dump_json(
-                                            tool_use.input
-                                        ).decode()
-                                    }
-                                },
-                            },
-                        ),
-                        ConverseStreamEvent(
-                            name="contentBlockStop", payload={"contentBlockIndex": index}
-                        ),
-                    )
-                )
-            case unreachable:
-                assert_never(unreachable)
-    events.extend(
-        (
-            ConverseStreamEvent(
-                name="messageStop",
-                payload={"stopReason": result.completion.stop_reason},
-            ),
-            ConverseStreamEvent(
-                name="metadata",
-            payload=result.completion.model_dump(
-                by_alias=True, exclude={"output", "stop_reason"}
-            ),
-            ),
-        )
+    return ConverseStreamResult(
+        completion=result.completion,
+        events=build_converse_stream(result.completion),
     )
-    stream_events = tuple(events)
-    validate_converse_stream(stream_events)
-    return ConverseStreamResult(completion=result.completion, events=stream_events)
 
 
 def parse_stream_event(payload: str) -> ConverseStreamEvent:
-    try:
-        document = JSON_OBJECT_ADAPTER.validate_json(payload)
-    except ValidationError:
-        raise ConverseStreamEventError(reason="invalid_event") from None
-    if len(document) != 1:
-        raise ConverseStreamEventError(reason="multi_member")
-    name, value = next(iter(document.items()))
-    match value:
-        case dict() as event_payload:
-            payload_object = event_payload
-        case _:
-            raise ConverseStreamEventError(reason="invalid_event")
-    if name == "metadata" and "usage" not in payload_object:
-        raise ConverseStreamEventError(reason="missing_usage")
-    if name not in {
-        "messageStart",
-        "contentBlockDelta",
-        "contentBlockStart",
-        "contentBlockStop",
-        "messageStop",
-        "metadata",
-        "validationException",
-    }:
-        raise ConverseStreamEventError(reason="unknown_event")
-    return ConverseStreamEvent(name=name, payload=payload_object)
+    return _parse_stream_event(payload)
 
 
 def validate_converse_stream(events: tuple[ConverseStreamEvent, ...]) -> None:
-    if len(events) == 1 and events[0].name == "validationException":
-        return
-    names = tuple(event.name for event in events)
-    if (
-        len(names) < MIN_STREAM_EVENTS
-        or names[0] != "messageStart"
-        or names[-2:] != ("messageStop", "metadata")
-    ):
-        raise ConverseStreamEventError(reason="out_of_order")
-    cursor = 1
-    while cursor < len(names) - 2:
-        match names[cursor]:
-            case "contentBlockDelta":
-                cursor += 1
-            case "contentBlockStart":
-                if names[cursor + 1 : cursor + 3] != ("contentBlockDelta", "contentBlockStop"):
-                    raise ConverseStreamEventError(reason="out_of_order")
-                cursor += 3
-            case _:
-                raise ConverseStreamEventError(reason="out_of_order")
-    if "usage" not in events[-1].payload:
-        raise ConverseStreamEventError(reason="missing_usage")
+    _validate_converse_stream(events)
 
 
 def _validate_message_pairing(request: ConverseRequest) -> None:
@@ -263,8 +150,6 @@ def _validate_message_pairing(request: ConverseRequest) -> None:
                         raise ValidationException(reason="invalid_tool_pairing")
                 case TextBlock() | CachePointBlock():
                     continue
-                case unreachable:
-                    assert_never(unreachable)
 
 
 def _validate_prompt_resource_conflict(fixture: ConverseFixture, request: ConverseRequest) -> None:
@@ -288,8 +173,6 @@ def _record_cache(execution: ConverseExecution) -> LedgerTransition | None:
                 has_marker = True
             case ConverseContentBlock():
                 continue
-            case unreachable:
-                assert_never(unreachable)
     if not has_marker:
         return None
     try:
@@ -337,8 +220,6 @@ def _tool_blocks(
                 )
             case CachePointBlock(cache_point=cache_point):
                 prompt_blocks.append(ConverseCachePointBlock(cache_point))
-            case unreachable:
-                assert_never(unreachable)
     return tuple(prompt_blocks)
 
 
@@ -354,8 +235,6 @@ def _content_blocks(
                 prompt_blocks.append(
                     ConverseContentBlock(block.model_dump_json(by_alias=True).encode())
                 )
-            case unreachable:
-                assert_never(unreachable)
     return tuple(prompt_blocks)
 
 
@@ -382,63 +261,3 @@ def _normalized_usage(
         totalTokens=input_tokens + cache_write + cache_read + output_tokens,
         cacheDetails=details,
     )
-
-
-def _pointer_segments(pointer: str) -> tuple[str, ...]:
-    if not pointer or not pointer.startswith("/"):
-        raise ValidationException(reason="invalid_json_pointer")
-    segments: list[str] = []
-    for raw_segment in pointer[1:].split("/"):
-        decoded = ""
-        offset = 0
-        while offset < len(raw_segment):
-            char = raw_segment[offset]
-            if char != "~":
-                decoded += char
-                offset += 1
-                continue
-            if offset + 1 >= len(raw_segment) or raw_segment[offset + 1] not in "01":
-                raise ValidationException(reason="invalid_json_pointer")
-            decoded += "~" if raw_segment[offset + 1] == "0" else "/"
-            offset += 2
-        segments.append(decoded)
-    return tuple(segments)
-
-
-def _requested_fields(source: JsonObject, pointers: tuple[str, ...]) -> JsonObject | None:
-    selected: JsonObject = {}
-    for pointer in pointers:
-        segments = _pointer_segments(pointer)
-        value = _resolve_pointer(source, segments)
-        if value is not None:
-            _insert_pointer(selected, segments, value)
-    return selected or None
-
-
-def _resolve_pointer(source: JsonObject, segments: tuple[str, ...]) -> JsonValue | None:
-    current: JsonValue = source
-    for segment in segments:
-        match current:
-            case dict() as record:
-                current = record.get(segment)
-            case list() as values if segment.isdecimal() and int(segment) < len(values):
-                current = values[int(segment)]
-            case _:
-                return None
-        if current is None:
-            return None
-    return current
-
-
-def _insert_pointer(target: JsonObject, segments: tuple[str, ...], value: JsonValue) -> None:
-    current = target
-    for segment in segments[:-1]:
-        nested = current.get(segment)
-        match nested:
-            case dict() as existing:
-                current = existing
-            case _:
-                child: JsonObject = {}
-                current[segment] = child
-                current = child
-    current[segments[-1]] = value
