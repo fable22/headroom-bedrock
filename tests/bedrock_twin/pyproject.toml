@@ -23,6 +23,19 @@ dependencies = [
 [tool.uv]
 package = false
 
+[tool.basedpyright]
+include = ["."]
+exclude = [".venv", "**/__pycache__"]
+venvPath = "."
+venv = ".venv"
+stubPath = "typings"
+extraPaths = ["typings", "../.."]
+pythonVersion = "3.13"
+typeCheckingMode = "all"
+reportMissingParameterType = "error"
+reportPrivateUsage = "error"
+reportUnusedVariable = "error"
+
 [tool.pytest.ini_options]
 minversion = "8.0"
 addopts = ["-ra", "--strict-config", "--strict-markers"]
