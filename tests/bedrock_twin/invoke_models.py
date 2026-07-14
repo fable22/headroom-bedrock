@@ -67,6 +67,7 @@ class ToolUseBlock(_StrictInvokeModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     input: JsonObject
+    cache_control: NativeCacheControl | None = None
 
 
 class ToolResultBlock(_StrictInvokeModel):
@@ -74,6 +75,7 @@ class ToolResultBlock(_StrictInvokeModel):
     tool_use_id: str = Field(min_length=1)
     content: str = Field(min_length=1)
     is_error: bool | None = None
+    cache_control: NativeCacheControl | None = None
 
 
 type ContentBlock = Annotated[
@@ -95,8 +97,8 @@ class ClaudeMessage(_StrictInvokeModel):
                 return ()
             case tuple() as blocks:
                 return blocks
-            case unreachable:
-                assert_never(unreachable)
+            case _:
+                assert_never(self.content)
 
     @model_validator(mode="after")
     def role_matches_content_blocks(self) -> ClaudeMessage:
@@ -106,16 +108,58 @@ class ClaudeMessage(_StrictInvokeModel):
                     raise InvokeBoundaryError(reason="user_tool_use_block")
                 case (MessageRole.ASSISTANT, ToolResultBlock()):
                     raise InvokeBoundaryError(reason="assistant_tool_result_block")
-                case (MessageRole.USER | MessageRole.ASSISTANT, TextBlock() | ToolUseBlock() | ToolResultBlock()):
+                case (
+                    MessageRole.USER | MessageRole.ASSISTANT,
+                    TextBlock() | ToolUseBlock() | ToolResultBlock(),
+                ):
                     pass
-                case unreachable:
-                    assert_never(unreachable)
         return self
+
+
+class ClaudeToolDefinition(_StrictInvokeModel):
+    tool_type: Literal["custom"] | None = Field(default=None, alias="type")
+    name: str = Field(min_length=1)
+    description: str | None = None
+    strict: bool | None = None
+    input_schema: JsonObject
+    cache_control: NativeCacheControl | None = None
+
+
+type ClaudeSystemContent = Annotated[str, Field(min_length=1)] | Annotated[
+    tuple[TextBlock, ...], Field(min_length=1)
+]
+
+
+class ToolChoiceAuto(_StrictInvokeModel):
+    choice_type: Literal["auto"] = Field(alias="type")
+
+
+class ToolChoiceAny(_StrictInvokeModel):
+    choice_type: Literal["any"] = Field(alias="type")
+
+
+class ToolChoiceTool(_StrictInvokeModel):
+    choice_type: Literal["tool"] = Field(alias="type")
+    name: str = Field(min_length=1)
+
+
+type ToolChoice = Annotated[
+    ToolChoiceAuto | ToolChoiceAny | ToolChoiceTool,
+    Field(discriminator="choice_type"),
+]
 
 
 class ClaudeMessagesRequest(_StrictInvokeModel):
     anthropic_version: Literal["bedrock-2023-05-31"]
     messages: tuple[ClaudeMessage, ...] = Field(min_length=1)
+    max_tokens: int = Field(ge=1)
+    system: ClaudeSystemContent | None = None
+    tools: tuple[ClaudeToolDefinition, ...] | None = Field(default=None, min_length=1)
+    tool_choice: ToolChoice | None = None
+    temperature: float | None = Field(default=None, ge=0)
+    top_p: float | None = Field(default=None, ge=0)
+    top_k: int | None = Field(default=None, ge=1)
+    stop_sequences: tuple[str, ...] | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def tool_results_reference_prior_tool_use(self) -> ClaudeMessagesRequest:
@@ -132,8 +176,9 @@ class ClaudeMessagesRequest(_StrictInvokeModel):
                             raise InvokeBoundaryError(reason="unknown_tool_result_id")
                     case TextBlock():
                         pass
-                    case unreachable:
-                        assert_never(unreachable)
+                    case _:
+                        assert_never(block)
+        _validate_tool_choice(self.tools, self.tool_choice)
         return self
 
 
@@ -153,7 +198,9 @@ class InvokeHeaders(_StrictInvokeModel):
 
 class InvokeRequest(_StrictInvokeModel):
     route: InvokeRoute
-    model_path: str = Field(pattern=r"^(?:[a-z]{2}\.)?anthropic\.claude-[a-z0-9.-]+$")
+    model_path: str = Field(
+        pattern=r"^(?:(?:us|eu|apac|jp|au)\.)?anthropic\.claude-[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[a-z0-9]+(?:[.-][a-z0-9]+)*)?$"
+    )
     headers: InvokeHeaders
     body: bytes = Field(min_length=1)
 
@@ -161,6 +208,12 @@ class InvokeRequest(_StrictInvokeModel):
 class InvokeFixture(FixtureBase):
     route: InvokeRoute
     expected_cache_hit: JsonObject | None = None
+
+
+class InvokeStreamFixtureProjection(_StrictInvokeModel):
+    events: tuple[JsonObject, ...] | None = None
+    event: str | None = None
+    message: str | None = None
 
 
 CLAUDE_REQUEST_ADAPTER: Final = TypeAdapter(ClaudeMessagesRequest)
@@ -195,14 +248,45 @@ def validate_headers(request: InvokeRequest) -> None:
                 request.headers.content_type == "application/json"
                 and request.headers.accept == "application/vnd.amazon.eventstream"
             )
-        case unreachable:
-            assert_never(unreachable)
+        case _:
+            assert_never(request.route)
     if not valid:
         raise InvokeBoundaryError(reason="content_or_accept_mismatch")
 
 
+def _validate_tool_choice(
+    tools: tuple[ClaudeToolDefinition, ...] | None,
+    choice: ToolChoice | None,
+) -> None:
+    match choice:
+        case ToolChoiceTool(name=name):
+            if tools is None or name not in {tool.name for tool in tools}:
+                raise InvokeBoundaryError(reason="undeclared_tool_choice")
+        case ToolChoiceAuto() | ToolChoiceAny() | None:
+            pass
+        case _:
+            assert_never(choice)
+
+
 def native_prompt_blocks(request: ClaudeMessagesRequest) -> tuple[NativePromptBlock, ...]:
     blocks: list[NativePromptBlock] = []
+    if request.tools is not None:
+        blocks.extend(_tool_prompt_block(tool) for tool in request.tools)
+    match request.system:
+        case None:
+            pass
+        case str() as system:
+            blocks.append(
+                NativePromptBlock(
+                    prompt_bytes=_json_bytes({"content": system, "scope": "system"})
+                )
+            )
+        case tuple() as system_blocks:
+            blocks.extend(_text_prompt_block("system", block) for block in system_blocks)
+        case _:
+            assert_never(request.system)
+    if request.tool_choice is not None:
+        blocks.append(_tool_choice_prompt_block(request.tool_choice))
     for message in request.messages:
         match message.content:
             case str() as content:
@@ -215,8 +299,8 @@ def native_prompt_blocks(request: ClaudeMessagesRequest) -> tuple[NativePromptBl
                 blocks.extend(
                     _message_prompt_block(message.role, block) for block in content_blocks
                 )
-            case unreachable:
-                assert_never(unreachable)
+            case _:
+                assert_never(message.content)
     return tuple(blocks)
 
 
@@ -225,6 +309,8 @@ def load_invoke_fixture(path: Path) -> InvokeFixture:
         payload = path.read_text(encoding="utf-8")
     except OSError:
         raise InvokeFixtureError(path=path, reason="unreadable_fixture") from None
+    except UnicodeDecodeError:
+        raise InvokeFixtureError(path=path, reason="invalid_fixture") from None
     try:
         return INVOKE_FIXTURE_ADAPTER.validate_json(payload)
     except ValidationError:
@@ -245,7 +331,7 @@ def fixture_request(fixture: InvokeFixture) -> InvokeRequest:
         headers = InvokeHeaders.model_validate(header_values)
     except ValidationError:
         raise InvokeBoundaryError(reason="missing_or_invalid_headers") from None
-    body = _json_bytes(fixture.request.body)
+    body = _json_bytes({"max_tokens": 2, **fixture.request.body})
     return InvokeRequest(
         route=fixture.route,
         model_path=fixture.model,
@@ -254,17 +340,73 @@ def fixture_request(fixture: InvokeFixture) -> InvokeRequest:
     )
 
 
+def invoke_headers(content_type: str, accept: str) -> InvokeHeaders:
+    return InvokeHeaders.model_validate(
+        {"content-type": content_type, "accept": accept},
+    )
+
+
+def require_invoke_model_fixture(fixture: InvokeFixture) -> InvokeFixture:
+    match fixture.route:
+        case InvokeRoute.INVOKE_MODEL:
+            return fixture
+        case InvokeRoute.INVOKE_MODEL_WITH_RESPONSE_STREAM:
+            raise InvokeBoundaryError(reason="expected_invoke_model_fixture")
+        case _:
+            assert_never(fixture.route)
+
+
+def require_invoke_stream_fixture(fixture: InvokeFixture) -> InvokeFixture:
+    match fixture.route:
+        case InvokeRoute.INVOKE_MODEL:
+            raise InvokeBoundaryError(reason="expected_invoke_stream_fixture")
+        case InvokeRoute.INVOKE_MODEL_WITH_RESPONSE_STREAM:
+            return fixture
+        case _:
+            assert_never(fixture.route)
+
+
+def stream_fixture_events(fixture: InvokeFixture) -> tuple[JsonObject, ...]:
+    stream_fixture = require_invoke_stream_fixture(fixture)
+    try:
+        response = InvokeStreamFixtureProjection.model_validate_json(
+            json.dumps(stream_fixture.expected_response),
+        )
+    except ValidationError:
+        raise InvokeBoundaryError(reason="invalid_stream_fixture_response") from None
+    match response.events:
+        case tuple() as events:
+            return events
+        case None:
+            raise InvokeBoundaryError(reason="missing_stream_fixture_events")
+        case _:
+            assert_never(response.events)
+
+
 def _message_prompt_block(role: MessageRole, block: ContentBlock) -> NativePromptBlock:
     match block:
         case TextBlock() as text_block:
             return _text_prompt_block(role.value, text_block)
-        case ToolUseBlock(id=tool_use_id, input=tool_input, name=name):
+        case ToolUseBlock(id=tool_use_id, input=tool_input, name=name) as tool_use:
             return NativePromptBlock(
                 prompt_bytes=_json_bytes(
-                    {"content": {"id": tool_use_id, "input": tool_input, "name": name, "type": "tool_use"}, "role": role.value}
-                )
+                    {
+                        "content": {
+                            "id": tool_use_id,
+                            "input": tool_input,
+                            "name": name,
+                            "type": "tool_use",
+                        },
+                        "role": role.value,
+                    }
+                ),
+                cache_control=tool_use.cache_control,
             )
-        case ToolResultBlock(content=content, is_error=is_error, tool_use_id=tool_use_id):
+        case ToolResultBlock(
+            content=content,
+            is_error=is_error,
+            tool_use_id=tool_use_id,
+        ) as tool_result:
             return NativePromptBlock(
                 prompt_bytes=_json_bytes(
                     {
@@ -276,10 +418,39 @@ def _message_prompt_block(role: MessageRole, block: ContentBlock) -> NativePromp
                         },
                         "role": role.value,
                     }
-                )
+                ),
+                cache_control=tool_result.cache_control,
             )
-        case unreachable:
-            assert_never(unreachable)
+        case _:
+            assert_never(block)
+
+
+def _tool_prompt_block(tool: ClaudeToolDefinition) -> NativePromptBlock:
+    tool_content: JsonObject = {
+        "input_schema": tool.input_schema,
+        "name": tool.name,
+    }
+    if tool.description is not None:
+        tool_content["description"] = tool.description
+    if tool.strict is not None:
+        tool_content["strict"] = tool.strict
+    return NativePromptBlock(
+        prompt_bytes=_json_bytes({"scope": "tools", "tool": tool_content}),
+        cache_control=tool.cache_control,
+    )
+
+
+def _tool_choice_prompt_block(choice: ToolChoice) -> NativePromptBlock:
+    match choice:
+        case ToolChoiceAuto():
+            payload: JsonObject = {"scope": "tool_choice", "type": "auto"}
+        case ToolChoiceAny():
+            payload = {"scope": "tool_choice", "type": "any"}
+        case ToolChoiceTool(name=name):
+            payload = {"name": name, "scope": "tool_choice", "type": "tool"}
+        case _:
+            assert_never(choice)
+    return NativePromptBlock(prompt_bytes=_json_bytes(payload))
 
 
 def _text_prompt_block(scope: str, block: TextBlock) -> NativePromptBlock:
