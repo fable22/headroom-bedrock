@@ -1,0 +1,4 @@
+{
+  "fixtureId": "CV-invalid-role", "schema_version": "bedrock-converse/v1", "provenanceClass": "synthetic-contract", "route": "converse", "modelId": "anthropic.claude-sonnet-4-6", "region": "us-east-1", "profile": "default", "syntheticTokensBeforeMarker": 0, "cacheMinimumTokens": 1024,
+  "request": {"messages": [{"role": "user", "content": [{"toolUse": {"toolUseId": "tu1", "name": "lookup", "input": {}}}]}]}
+}

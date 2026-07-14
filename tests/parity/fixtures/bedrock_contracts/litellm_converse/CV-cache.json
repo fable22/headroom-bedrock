@@ -1,0 +1,13 @@
+{
+  "fixtureId": "CV-cache",
+  "schema_version": "bedrock-converse/v1",
+  "provenanceClass": "synthetic-contract",
+  "route": "converse",
+  "modelId": "anthropic.claude-sonnet-4-6",
+  "region": "us-east-1",
+  "profile": "default",
+  "syntheticTokensBeforeMarker": 1200,
+  "cacheMinimumTokens": 1024,
+  "request": {"system": [{"text": "stable"}, {"cachePoint": {"type": "default"}}], "messages": [{"role": "user", "content": [{"text": "delta"}]}]},
+  "expected": {"content": [{"text": "TWIN_OK"}], "stopReason": "end_turn", "inputTokens": 12, "outputTokens": 2, "latencyMs": 1}
+}

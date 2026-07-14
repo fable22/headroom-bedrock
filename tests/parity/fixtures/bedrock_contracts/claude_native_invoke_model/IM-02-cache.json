@@ -1,0 +1,24 @@
+{
+  "fixture_id": "IM-02",
+  "schema_version": "bedrock-contract/v1",
+  "route": "invoke_model",
+  "provenance_class": "synthetic-contract",
+  "tracker_url": "https://github.com/fable22/headroom-bedrock/issues/4",
+  "source_url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html",
+  "effective_date": "2026-07-14",
+  "model": "us.anthropic.claude-sonnet-4-6",
+  "region": "us-east-1",
+  "request": {
+    "headers": [{"name": "content-type", "value": "application/json"}, {"name": "accept", "value": "application/json"}, {"name": "Authorization", "value": "[REDACTED]"}, {"name": "X-Amz-Security-Token", "value": "[REDACTED]"}],
+    "body": {
+      "anthropic_version": "bedrock-2023-05-31",
+      "messages": [{"role": "user", "content": [{"type": "text", "text": "stable one", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "stable two", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "stable three", "cache_control": {"type": "ephemeral"}}]}]
+    }
+  },
+  "synthetic_tokens_before_marker": 1200,
+  "cache_minimum_tokens": 1024,
+  "expected_response": {"content": [{"text": "TWIN_OK", "type": "text"}], "id": "twin-message", "model": "us.anthropic.claude-sonnet-4-6", "role": "assistant", "stop_reason": "end_turn", "type": "message", "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 1200}, "cache_creation_input_tokens": 1200, "cache_read_input_tokens": 0, "input_tokens": 0, "output_tokens": 2}},
+  "expected_cache_hit": {"content": [{"text": "TWIN_OK", "type": "text"}], "id": "twin-message", "model": "us.anthropic.claude-sonnet-4-6", "role": "assistant", "stop_reason": "end_turn", "type": "message", "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0}, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 1200, "input_tokens": 0, "output_tokens": 2}},
+  "expected_ledger": {"request_count": 2, "route": "invoke_model"},
+  "redaction_receipt": {"redacted": true, "policy_version": "redaction/v1", "redacted_paths": ["/request/headers/authorization", "/request/headers/x-amz-security-token"]}
+}

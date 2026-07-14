@@ -1,0 +1,5 @@
+{
+  "fixtureId": "CVS-01", "schema_version": "bedrock-converse/v1", "provenanceClass": "synthetic-contract", "route": "converse_stream", "modelId": "anthropic.claude-sonnet-4-6", "region": "us-east-1", "profile": "default", "syntheticTokensBeforeMarker": 0, "cacheMinimumTokens": 1024,
+  "request": {"messages": [{"role": "user", "content": [{"text": "weather"}]}]},
+  "expected": {"content": [{"text": "TWIN_OK"}, {"toolUse": {"toolUseId": "tool-1", "name": "lookup", "input": {"query": "weather"}}}], "stopReason": "tool_use", "inputTokens": 12, "outputTokens": 2, "latencyMs": 1}
+}

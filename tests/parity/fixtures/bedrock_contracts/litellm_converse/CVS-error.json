@@ -1,0 +1,5 @@
+{
+  "fixtureId": "CVS-error", "schema_version": "bedrock-converse/v1", "provenanceClass": "synthetic-contract", "route": "converse_stream", "modelId": "anthropic.claude-sonnet-4-6", "region": "us-east-1", "profile": "default", "syntheticTokensBeforeMarker": 0, "cacheMinimumTokens": 1024,
+  "request": {"messages": [{"role": "user", "content": [{"text": "x"}]}]},
+  "streamEvents": [{"validationException": {"message": "synthetic validation failure"}}]
+}

@@ -1,0 +1,5 @@
+{
+  "fixtureId": "CV-03", "schema_version": "bedrock-converse/v1", "provenanceClass": "synthetic-contract", "route": "converse", "modelId": "arn:aws:bedrock:us-east-1:123456789012:prompt/PROMPT12345:1", "region": "us-east-1", "profile": "default", "syntheticTokensBeforeMarker": 0, "cacheMinimumTokens": 1024,
+  "request": {"system": [{"text": "forbidden with prompt resource"}], "messages": [{"role": "user", "content": [{"text": "x"}]}]},
+  "expected": {"content": [{"text": "never"}], "stopReason": "end_turn", "inputTokens": 0, "outputTokens": 0, "latencyMs": 0}
+}

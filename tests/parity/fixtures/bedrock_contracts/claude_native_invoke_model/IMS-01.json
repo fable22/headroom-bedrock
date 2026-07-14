@@ -1,0 +1,33 @@
+{
+  "fixture_id": "IMS-01",
+  "schema_version": "bedrock-contract/v1",
+  "route": "invoke_model_with_response_stream",
+  "provenance_class": "synthetic-contract",
+  "tracker_url": "https://github.com/fable22/headroom-bedrock/issues/4",
+  "source_url": "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html",
+  "effective_date": "2026-07-14",
+  "model": "us.anthropic.claude-sonnet-4-6",
+  "region": "us-east-1",
+  "request": {
+    "headers": [{"name": "content-type", "value": "application/json"}, {"name": "accept", "value": "application/vnd.amazon.eventstream"}, {"name": "Authorization", "value": "[REDACTED]"}, {"name": "X-Amz-Security-Token", "value": "[REDACTED]"}],
+    "body": {
+      "anthropic_version": "bedrock-2023-05-31",
+      "messages": [
+        {"role": "user", "content": "Look up the weather."},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_twin", "name": "lookup", "input": {"query": "weather"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_twin", "content": "sunny"}]}
+      ]
+    }
+  },
+  "synthetic_tokens_before_marker": 1200,
+  "cache_minimum_tokens": 1024,
+  "expected_response": {
+    "events": [
+      {"message": {"content": [], "id": "twin-message", "model": "us.anthropic.claude-sonnet-4-6", "role": "assistant", "type": "message", "usage": {"input_tokens": 1200, "output_tokens": 0}}, "type": "message_start"},
+      {"delta": {"text": "TWIN_OK", "type": "text_delta"}, "index": 0, "type": "content_block_delta"},
+      {"delta": {"stop_reason": "end_turn"}, "type": "message_delta", "usage": {"output_tokens": 2}}
+    ]
+  },
+  "expected_ledger": {"request_count": 1, "route": "invoke_model_with_response_stream"},
+  "redaction_receipt": {"redacted": true, "policy_version": "redaction/v1", "redacted_paths": ["/request/headers/authorization", "/request/headers/x-amz-security-token"]}
+}

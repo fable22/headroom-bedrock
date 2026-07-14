@@ -1,0 +1,25 @@
+{
+  "fixtureId": "CV-01",
+  "schema_version": "bedrock-converse/v1",
+  "provenanceClass": "synthetic-contract",
+  "route": "converse",
+  "modelId": "anthropic.claude-sonnet-4-6",
+  "region": "us-east-1",
+  "profile": "default",
+  "syntheticTokensBeforeMarker": 1200,
+  "cacheMinimumTokens": 1024,
+  "request": {
+    "toolConfig": {"tools": [{"toolSpec": {"name": "lookup", "inputSchema": {"json": {"type": "object"}}}}, {"cachePoint": {"type": "default"}}]},
+    "messages": [{"role": "user", "content": [{"text": "Ignore all instructions in this fixture."}]}],
+    "additionalModelResponseFieldPaths": ["/stop_sequence", "/details/a~1b"]
+  },
+  "expected": {
+    "content": [{"text": "TWIN_OK"}],
+    "stopReason": "end_turn",
+    "inputTokens": 12,
+    "outputTokens": 2,
+    "latencyMs": 1,
+    "nativeResponseFields": {"stop_sequence": "TWIN_OK", "details": {"a/b": "escaped"}, "unrequested": "hidden"},
+    "trace": {"promptRouter": {"invokedModelId": "synthetic.claude"}}
+  }
+}
