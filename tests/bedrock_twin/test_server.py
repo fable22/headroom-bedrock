@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import base64
 import json
+from typing import TypedDict
 
 import httpx
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
 
 from tests.bedrock_twin.app import TwinConfig, create_app
 from tests.bedrock_twin.eventstream import decode_messages
 from tests.bedrock_twin.server import running_server
+
+
+class _TextDeltaBytesPayload(TypedDict):
+    bytes: str
+
+
+_TEXT_DELTA_BYTES_PAYLOAD = TypeAdapter(_TextDeltaBytesPayload)
 
 
 def _native_request_body() -> bytes:
@@ -82,7 +92,9 @@ def test_invoke_and_stream_routes_emit_native_json_and_committed_eventstream_fra
     assert invoke.json()["content"][0]["text"] == "TWIN_OK"
     assert stream.status_code == 200
     assert stream.headers["content-type"] == "application/vnd.amazon.eventstream"
-    assert tuple(message.payload for message in decode_messages(stream.content))[1] == (
+    assert base64.b64decode(
+        _TEXT_DELTA_BYTES_PAYLOAD.validate_json(decode_messages(stream.content)[1].payload)["bytes"]
+    ) == (
         b'{"delta":{"text":"TWIN_OK","type":"text_delta"},"index":0,"type":"content_block_delta"}'
     )
 

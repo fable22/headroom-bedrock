@@ -1,7 +1,7 @@
 {
   "include": ["."],
   "exclude": [".venv", "**/__pycache__"],
-  "extraPaths": ["../.."],
+  "extraPaths": ["typings", "../.."],
   "pythonVersion": "3.13",
   "typeCheckingMode": "all",
   "reportMissingParameterType": "error",

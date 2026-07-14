@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -26,7 +27,13 @@ from tests.bedrock_twin.converse_models import (
     ValidationException,
 )
 from tests.bedrock_twin.converse_stream import ConverseStreamEvent, build_converse_stream
-from tests.bedrock_twin.eventstream import EventMessage, Header, HeaderType, encode_message
+from tests.bedrock_twin.eventstream import (
+    EventMessage,
+    Header,
+    HeaderType,
+    decode_messages,
+    encode_message,
+)
 from tests.bedrock_twin.faults import FaultKind, FaultSelectionError, http_fault, select_fault
 from tests.bedrock_twin.invoke_adapter import (
     InvokeContext,
@@ -471,6 +478,8 @@ class TwinRoutes:
             )
         if prepared.fault is FaultKind.MODELED_STREAM_EXCEPTION:
             wire = _invoke_stream_exception()
+        else:
+            wire = _botocore_invoke_stream(wire)
         return Response(
             content=wire,
             media_type="application/vnd.amazon.eventstream",
@@ -663,6 +672,22 @@ def _invoke_stream_exception() -> bytes:
     )
 
 
+def _botocore_invoke_stream(wire: bytes) -> bytes:
+    return b"".join(
+        encode_message(
+            EventMessage(
+                headers=message.headers,
+                payload=json.dumps(
+                    {"bytes": base64.b64encode(message.payload).decode("ascii")},
+                    ensure_ascii=True,
+                    separators=(",", ":"),
+                ).encode(),
+            )
+        )
+        for message in decode_messages(wire)
+    )
+
+
 def _converse_wire(events: tuple[ConverseStreamEvent, ...]) -> bytes:
     return b"".join(
         encode_message(
@@ -673,7 +698,7 @@ def _converse_wire(events: tuple[ConverseStreamEvent, ...]) -> bytes:
                     Header(name=":content-type", kind=HeaderType.STRING, value="application/json"),
                 ),
                 payload=json.dumps(
-                    {event.name: event.payload},
+                    event.payload,
                     ensure_ascii=True,
                     separators=(",", ":"),
                     sort_keys=True,
