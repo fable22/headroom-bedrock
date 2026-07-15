@@ -167,7 +167,11 @@ def test_ledger_reports_actual_usage_for_invoke_and_converse() -> None:
         _ = client.post(
             "/model/us.anthropic.claude-sonnet-4-6/invoke",
             content=_native_request_body(),
-            headers={"content-type": "application/json", "accept": "application/json"},
+            headers={
+                "content-type": "application/json",
+                "accept": "application/json",
+                "x-api-key": "must-not-leak",
+            },
         )
         _ = client.post(
             "/model/anthropic.claude-sonnet-4-6/converse",
@@ -180,5 +184,6 @@ def test_ledger_reports_actual_usage_for_invoke_and_converse() -> None:
     reports = LedgerSnapshot.model_validate_json(ledger.content).reports
     assert reports[0].usage is not None
     assert reports[0].usage.total_input_tokens == 1200
+    assert {header.name: header.value for header in reports[0].headers}["x-api-key"] == "[REDACTED]"
     assert reports[1].usage is not None
     assert reports[1].usage.total_input_tokens == 12

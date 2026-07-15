@@ -9,7 +9,7 @@ from tests.bedrock_twin.usage import UsageLedger
 if TYPE_CHECKING:
     from tests.bedrock_twin.sigv4 import SigV4Inspection
 
-SENSITIVE_HEADERS = frozenset({"authorization", "x-amz-security-token"})
+SENSITIVE_HEADERS = frozenset({"authorization", "x-amz-security-token", "x-api-key"})
 
 
 class _StrictReportModel(BaseModel):
