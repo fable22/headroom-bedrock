@@ -60,8 +60,11 @@ if "stream-json" in sys.argv:
     print(json.dumps({"type": "system"}))
 usage = {"input_tokens": 12, "output_tokens": 2}
 model_usage = {}
-if mode == "model_usage":
-    usage = {"input_tokens": 0, "output_tokens": 0}
+if mode in ("model_usage", "partial_model_usage"):
+    usage = {
+        "input_tokens": 0,
+        "output_tokens": 2 if mode == "partial_model_usage" else 0,
+    }
     model_usage = {"model": {
         "inputTokens": 0,
         "outputTokens": 2,
@@ -80,6 +83,8 @@ result = {
 if model_usage:
     result["modelUsage"] = model_usage
 print(json.dumps(result))
+if mode == "trailing_event":
+    print(json.dumps({"type": "system"}))
 """,
         encoding="utf-8",
     )
@@ -126,12 +131,15 @@ def test_fake_claude_driver_enforces_exact_version_and_summarizes_json_result(
     assert result.receipt.stderr_bytes == 0
 
 
-def test_fake_claude_driver_uses_model_usage_when_aggregate_usage_is_zero(
-    fake_claude_binary: Path, tmp_path: Path
+@pytest.mark.parametrize("mode", ("model_usage", "partial_model_usage"))
+def test_fake_claude_driver_uses_model_usage_for_zero_aggregate_counters(
+    fake_claude_binary: Path,
+    tmp_path: Path,
+    mode: str,
 ) -> None:
-    # Given: Claude's result envelope reports zero aggregate usage and nonzero per-model usage.
+    # Given: at least one aggregate counter is zero while per-model usage is complete.
     driver = ClaudeDriver(fake_claude_binary)
-    invocation = _invocation(tmp_path, _environment("model_usage"))
+    invocation = _invocation(tmp_path, _environment(mode))
 
     # When: the driver summarizes the successful result.
     result = driver.run(invocation)
@@ -161,6 +169,7 @@ def test_fake_claude_driver_rejects_a_version_other_than_2_1_209(
         ("nonzero", ClaudeOutputFormat.JSON, ClaudeDriverFailure.NONZERO_EXIT),
         ("stderr", ClaudeOutputFormat.JSON, ClaudeDriverFailure.UNEXPECTED_STDERR),
         ("malformed_stream", ClaudeOutputFormat.STREAM_JSON, ClaudeDriverFailure.MALFORMED_STREAM),
+        ("trailing_event", ClaudeOutputFormat.STREAM_JSON, ClaudeDriverFailure.MALFORMED_STREAM),
         ("interrupted", ClaudeOutputFormat.JSON, ClaudeDriverFailure.INTERRUPTED),
     ),
 )
@@ -250,16 +259,15 @@ def test_real_claude_preflight_reports_persistence_deltas_without_assistant_pros
     not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
 )
 @pytest.mark.parametrize(
-    ("stream", "output_format", "expected_operation"),
+    ("disable_nonstreaming_fallback", "output_format"),
     (
-        (False, ClaudeOutputFormat.JSON, "InvokeModel"),
-        (True, ClaudeOutputFormat.STREAM_JSON, "InvokeModelWithResponseStream"),
+        pytest.param(False, ClaudeOutputFormat.JSON, id="json-output"),
+        pytest.param(True, ClaudeOutputFormat.STREAM_JSON, id="stream-json-output"),
     ),
 )
-def test_real_claude_native_route_reaches_headroom_then_twin(
-    stream: bool,
+def test_real_claude_output_modes_reach_twin_over_native_stream_transport(
+    disable_nonstreaming_fallback: bool,
     output_format: ClaudeOutputFormat,
-    expected_operation: str,
 ) -> None:
     # Given: an unsigned local twin and a pinned Headroom Bedrock passthrough endpoint.
     with running_server(TwinConfig(allow_unsigned=True)) as twin:
@@ -273,7 +281,11 @@ def test_real_claude_native_route_reaches_headroom_then_twin(
             "--no-rate-limit",
         )
         with running_headroom(twin.base_url, arguments) as runtime:
-            route = ClaudeRoute(endpoint=runtime.endpoint, model=MODEL_ID, stream=stream)
+            route = ClaudeRoute(
+                endpoint=runtime.endpoint,
+                model=MODEL_ID,
+                stream=disable_nonstreaming_fallback,
+            )
             inherited = {"PATH": os.environ["PATH"]}
             with isolated_claude_environment(route, inherited) as isolation:
                 root = isolation.root
@@ -291,21 +303,18 @@ def test_real_claude_native_route_reaches_headroom_then_twin(
                 )
             ledger = _ledger(twin.base_url)
 
-    # Then: the native route preserves result/usage provenance and stream never falls back.
+    # Then: both output modes preserve provenance over Claude's streaming Bedrock transport.
     inference_reports = tuple(report for report in ledger.reports if report.model_id is not None)
-    operations = tuple(report.operation for report in inference_reports)
     target_operations = tuple(
         report.operation for report in inference_reports if report.model_id == MODEL_ID
     )
     assert version.version == CLAUDE_CODE_VERSION
     assert result.result_sha256 == hashlib.sha256(b"TWIN_OK").hexdigest()
     assert result.usage.observed
-    assert expected_operation in operations
     assert inference_reports
     assert any(report.model_id == MODEL_ID for report in inference_reports)
-    if stream:
-        assert "InvokeModel" not in target_operations
-        assert "InvokeModelWithResponseStream" in target_operations
+    assert "InvokeModel" not in target_operations
+    assert "InvokeModelWithResponseStream" in target_operations
     assert not root.exists()
 
 

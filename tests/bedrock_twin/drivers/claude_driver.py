@@ -238,20 +238,15 @@ class ClaudeDriver:
                 reason=ClaudeDriverFailure.MALFORMED_JSON,
                 receipt=completed.receipt,
             )
-        usage = ClaudeUsage(
-            input_tokens=envelope.usage.input_tokens,
-            output_tokens=envelope.usage.output_tokens,
+        model_input_tokens = sum(
+            item.input_tokens + item.cache_read_input_tokens + item.cache_creation_input_tokens
+            for item in envelope.model_usage.values()
         )
-        if not usage.observed:
-            usage = ClaudeUsage(
-                input_tokens=sum(
-                    item.input_tokens
-                    + item.cache_read_input_tokens
-                    + item.cache_creation_input_tokens
-                    for item in envelope.model_usage.values()
-                ),
-                output_tokens=sum(item.output_tokens for item in envelope.model_usage.values()),
-            )
+        model_output_tokens = sum(item.output_tokens for item in envelope.model_usage.values())
+        usage = ClaudeUsage(
+            input_tokens=envelope.usage.input_tokens or model_input_tokens,
+            output_tokens=envelope.usage.output_tokens or model_output_tokens,
+        )
         return ClaudeResult(
             receipt=completed.receipt,
             result_sha256=_digest(envelope.result.encode()),
@@ -450,10 +445,10 @@ def _parse_stream(payload: bytes) -> _ResultEnvelope:
             event = _StreamEnvelope.model_validate_json(line)
         except ValidationError:
             raise ClaudeDriverError(reason=ClaudeDriverFailure.MALFORMED_STREAM) from None
+        if terminal is not None:
+            raise ClaudeDriverError(reason=ClaudeDriverFailure.MALFORMED_STREAM)
         match event.event_type:
             case "result":
-                if terminal is not None:
-                    raise ClaudeDriverError(reason=ClaudeDriverFailure.MALFORMED_STREAM)
                 terminal = _parse_result(line.encode(), ClaudeDriverFailure.MALFORMED_STREAM)
             case _:
                 pass
