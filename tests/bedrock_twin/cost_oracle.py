@@ -7,7 +7,7 @@ from typing import ClassVar, Final, Literal, override
 from pydantic import BaseModel, ConfigDict
 
 from tests.bedrock_twin.pricing import ModelPrice, PricingSnapshot, resolve_price
-from tests.bedrock_twin.usage import UsageLedger  # noqa: TC001
+from tests.bedrock_twin.usage import UsageLedger
 
 COST_FORMULA_VERSION: Final = "bedrock-cost/v1"
 
@@ -28,6 +28,9 @@ class _StrictCostModel(BaseModel):
 class CostOracleInput(_StrictCostModel):
     raw_usage: UsageLedger
     compressed_usage: UsageLedger
+
+
+_ = CostOracleInput.model_rebuild(_types_namespace={"UsageLedger": UsageLedger})
 
 
 class CostResult(_StrictCostModel):
