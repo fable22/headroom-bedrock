@@ -86,7 +86,7 @@ def _native_request(
 
 
 def _stream_start_payload(response: InvokeStreamResponse) -> bytes:
-    return tuple(decode_messages(response.stream))[0].payload
+    return next(iter(decode_messages(response.stream))).payload
 
 
 @pytest.mark.parametrize("filename", ["IM-01.json", "IMS-01.json", "IM-02-cache.json"])
@@ -164,7 +164,12 @@ def test_native_stream_cache_usage_transitions_from_write_to_two_reads() -> None
     fixture = require_invoke_stream_fixture(_fixture("IMS-01.json"))
     request = fixture_request(fixture).model_copy(
         update={
-            "body": b'{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"system":[{"type":"text","text":"stable system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"unchanged message"}]}'
+            "body": (
+                b'{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,'
+                b'"system":[{"type":"text","text":"stable system",'
+                b'"cache_control":{"type":"ephemeral"}}],'
+                b'"messages":[{"role":"user","content":"unchanged message"}]}'
+            )
         }
     )
     first = execute_invoke(_state(fixture), request)

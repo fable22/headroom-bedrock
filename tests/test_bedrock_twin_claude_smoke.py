@@ -47,7 +47,7 @@ if "--version" in sys.argv:
     print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.209 (Claude Code)"))
     raise SystemExit(0)
 
-mode = os.environ["FAKE_CLAUDE_MODE"]
+mode = os.environ.get("FAKE_CLAUDE_MODE", "success")
 if mode == "timeout":
     time.sleep(10)
 if mode == "nonzero":
@@ -229,7 +229,11 @@ def test_isolated_claude_environment_owns_temporary_config_and_bedrock_route(
 ) -> None:
     # Given: a local Headroom endpoint and an inherited API-key credential that must not leak in.
     route = ClaudeRoute(endpoint="http://127.0.0.1:8787", model=MODEL_ID, stream=True)
-    inherited = {"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": FAKE_SECRET}
+    inherited = {
+        "PATH": os.environ["PATH"],
+        "ANTHROPIC_API_KEY": FAKE_SECRET,
+        "GITHUB_TOKEN": FAKE_SECRET,
+    }
 
     # When: the driver creates the complete isolated Claude environment.
     with isolated_claude_environment(route, inherited) as isolation:
@@ -244,6 +248,7 @@ def test_isolated_claude_environment_owns_temporary_config_and_bedrock_route(
         assert isolation.environment["CLAUDE_CODE_USE_BEDROCK"] == "1"
         assert isolation.environment["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"] == "1"
         assert "ANTHROPIC_API_KEY" not in isolation.environment
+        assert "GITHUB_TOKEN" not in isolation.environment
         assert invocation.model == route.model
 
     assert not root.exists()
@@ -259,6 +264,7 @@ def test_max_subscription_environment_removes_provider_routing_and_unrelated_sec
         "HOME": str(tmp_path),
         "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
         "CLAUDE_CODE_OAUTH_TOKEN": "intended-max-auth",
+        "HTTPS_PROXY": "http://proxy.invalid",
         "CLAUDE_CODE_USE_BEDROCK": "1",
         "ANTHROPIC_BEDROCK_BASE_URL": "https://bedrock.invalid",
         "ANTHROPIC_API_KEY": FAKE_SECRET,
@@ -273,6 +279,7 @@ def test_max_subscription_environment_removes_provider_routing_and_unrelated_sec
     assert environment["HOME"] == str(tmp_path)
     assert environment["CLAUDE_CONFIG_DIR"] == str(tmp_path / "claude-config")
     assert environment["CLAUDE_CODE_OAUTH_TOKEN"] == "intended-max-auth"
+    assert environment["HTTPS_PROXY"] == "http://proxy.invalid"
     assert "CLAUDE_CODE_USE_BEDROCK" not in environment
     assert "ANTHROPIC_BEDROCK_BASE_URL" not in environment
     assert "ANTHROPIC_API_KEY" not in environment
@@ -284,7 +291,11 @@ def test_host_persistence_snapshot_detects_transcript_mutation(tmp_path: Path) -
     # Given: an otherwise empty Claude home captured before a transcript is written.
     config_directory = tmp_path / ".claude"
     transcripts = config_directory / "transcripts"
+    sessions = config_directory / "sessions"
     transcripts.mkdir(parents=True)
+    sessions.mkdir()
+    _ = (config_directory / ".credentials.json").write_text("credential", encoding="utf-8")
+    _ = (sessions / "active.json").write_text("session", encoding="utf-8")
     environment = {"HOME": str(tmp_path)}
     before = capture_host_persistence(environment)
 
@@ -296,6 +307,8 @@ def test_host_persistence_snapshot_detects_transcript_mutation(tmp_path: Path) -
     assert before.transcripts.file_count == 0
     assert after.transcripts.file_count == 1
     assert before.transcripts.sha256 != after.transcripts.sha256
+    assert before.credentials == after.credentials
+    assert before.sessions == after.sessions
 
 
 def test_isolated_max_environment_copies_only_credentials_and_removes_temporary_state(
@@ -303,11 +316,15 @@ def test_isolated_max_environment_copies_only_credentials_and_removes_temporary_
 ) -> None:
     # Given: host Claude credentials alongside settings that must not enter the preflight sandbox.
     host_home = tmp_path / "host-home"
-    host_config = host_home / ".claude"
+    host_config = tmp_path / "custom-claude-config"
     host_config.mkdir(parents=True)
     _ = (host_config / ".credentials.json").write_text('{"oauth":"token"}\n', encoding="utf-8")
     _ = (host_config / "settings.json").write_text('{"private":true}\n', encoding="utf-8")
-    inherited = {"PATH": os.environ["PATH"], "HOME": str(host_home)}
+    inherited = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(host_home),
+        "CLAUDE_CONFIG_DIR": str(host_config),
+    }
 
     # When: a Max subscription preflight environment is isolated.
     with isolated_max_subscription_environment(inherited) as isolation:
@@ -323,6 +340,32 @@ def test_isolated_max_environment_copies_only_credentials_and_removes_temporary_
         assert not (isolation.config_directory / "settings.json").exists()
 
     assert not root.exists()
+
+
+def test_fake_preflight_attributes_writable_state_to_removed_sandbox(
+    fake_claude_binary: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a host credential source and a fake Claude binary that performs no host writes.
+    host_home = tmp_path / "host-home"
+    host_config = host_home / ".claude"
+    host_config.mkdir(parents=True)
+    _ = (host_config / ".credentials.json").write_text("credential", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(host_home))
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    # When: the full preflight executes through its isolated writable state.
+    preflight = ClaudeDriver(fake_claude_binary).preflight(tmp_path)
+
+    # Then: sandbox state is attributable and removed while host auth/session state is unchanged.
+    assert preflight.isolated_before.credentials.file_count == 1
+    assert preflight.isolated_before.transcripts == preflight.isolated_after.transcripts
+    assert preflight.isolated_before.sessions == preflight.isolated_after.sessions
+    assert preflight.temporary_state_removed
+    assert preflight.before.credentials == preflight.after.credentials
+    assert preflight.before.sessions == preflight.after.sessions
 
 
 @pytest.mark.skipif(
@@ -366,6 +409,14 @@ def test_real_claude_preflight_reports_persistence_deltas_without_assistant_pros
         == second.before.user_metadata
         == second.after.user_metadata
     )
+    assert first.before.credentials == first.after.credentials == second.before.credentials
+    assert second.before.credentials == second.after.credentials
+    assert first.before.sessions == first.after.sessions == second.before.sessions
+    assert second.before.sessions == second.after.sessions
+    assert first.isolated_before.transcripts == first.isolated_after.transcripts
+    assert second.isolated_before.transcripts == second.isolated_after.transcripts
+    assert first.temporary_state_removed
+    assert second.temporary_state_removed
 
 
 @pytest.mark.skipif(

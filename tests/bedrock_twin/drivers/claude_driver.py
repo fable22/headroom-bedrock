@@ -80,6 +80,9 @@ _MAX_SUBSCRIPTION_ENVIRONMENT_KEYS: Final = frozenset(
         "no_proxy",
     }
 )
+_BEDROCK_INHERITED_ENVIRONMENT_KEYS: Final = (
+    _MAX_SUBSCRIPTION_ENVIRONMENT_KEYS - _REMOVED_ENVIRONMENT_KEYS - {"CLAUDE_CODE_OAUTH_TOKEN"}
+)
 
 
 @unique
@@ -188,9 +191,11 @@ class PersistenceDigest:
 
 @dataclass(frozen=True, slots=True)
 class ClaudePersistenceSnapshot:
+    credentials: PersistenceDigest
     settings: PersistenceDigest
     history: PersistenceDigest
     transcripts: PersistenceDigest
+    sessions: PersistenceDigest
     projects: PersistenceDigest
     user_metadata: PersistenceDigest
 
@@ -201,6 +206,9 @@ class ClaudePreflight:
     result: ClaudeResult
     before: ClaudePersistenceSnapshot
     after: ClaudePersistenceSnapshot
+    isolated_before: ClaudePersistenceSnapshot
+    isolated_after: ClaudePersistenceSnapshot
+    temporary_state_removed: bool
 
 
 @dataclass(slots=True)
@@ -365,6 +373,8 @@ class ClaudeDriver:
         host_environment = max_subscription_environment(os.environ)
         before = capture_host_persistence(host_environment)
         with isolated_max_subscription_environment(host_environment) as isolation:
+            root = isolation.root
+            isolated_before = capture_host_persistence(isolation.environment)
             version = self.verify_version(isolation.environment, working_directory)
             result = self.run(
                 ClaudeInvocation(
@@ -376,11 +386,15 @@ class ClaudeDriver:
                     environment=isolation.environment,
                 )
             )
+            isolated_after = capture_host_persistence(isolation.environment)
         return ClaudePreflight(
             version=version,
             result=result,
             before=before,
             after=capture_host_persistence(host_environment),
+            isolated_before=isolated_before,
+            isolated_after=isolated_after,
+            temporary_state_removed=not root.exists(),
         )
 
     def _execute(
@@ -508,7 +522,7 @@ def isolated_claude_environment(
         environment = {
             key: value
             for key, value in inherited_environment.items()
-            if key not in _REMOVED_ENVIRONMENT_KEYS
+            if key in _BEDROCK_INHERITED_ENVIRONMENT_KEYS
         }
         environment.update(
             {
@@ -544,9 +558,11 @@ def capture_host_persistence(environment: Mapping[str, str]) -> ClaudePersistenc
     home = Path(environment.get("HOME", str(Path.home())))
     config_directory = Path(environment.get("CLAUDE_CONFIG_DIR", str(home / ".claude")))
     return ClaudePersistenceSnapshot(
+        credentials=_path_digest(config_directory / ".credentials.json"),
         settings=_path_digest(config_directory / "settings.json"),
         history=_path_digest(config_directory / "history.jsonl"),
         transcripts=_path_digest(config_directory / "transcripts"),
+        sessions=_path_digest(config_directory / "sessions"),
         projects=_path_digest(config_directory / "projects"),
         user_metadata=_path_digest(home / ".claude.json"),
     )
