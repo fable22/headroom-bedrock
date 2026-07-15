@@ -43,10 +43,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.classify-code.outputs.code }}
-      native: ${{ steps.filter.outputs.native }}
-      dashboard: ${{ steps.filter.outputs.dashboard }}
-      packaging: ${{ steps.filter.outputs.packaging }}
-      workflows: ${{ steps.filter.outputs.workflows }}
+      native: ${{ steps.classify-code.outputs.native }}
+      dashboard: ${{ steps.classify-code.outputs.dashboard }}
+      packaging: ${{ steps.classify-code.outputs.packaging }}
+      workflows: ${{ steps.classify-code.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -104,6 +104,10 @@ jobs:
       - id: classify-code
         env:
           CODE_FILES: ${{ steps.filter.outputs.code_files }}
+          FILTER_NATIVE: ${{ steps.filter.outputs.native }}
+          FILTER_DASHBOARD: ${{ steps.filter.outputs.dashboard }}
+          FILTER_PACKAGING: ${{ steps.filter.outputs.packaging }}
+          FILTER_WORKFLOWS: ${{ steps.filter.outputs.workflows }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
@@ -116,13 +120,20 @@ jobs:
           )
           twin_test_prefix = "tests/test_bedrock_twin_"
           twin_workflow = ".github/workflows/bedrock-twin.yml"
-          code = any(
-              not path.startswith(twin_prefixes)
-              and not path.startswith(twin_test_prefix)
-              and path != twin_workflow
-              for path in paths
-          )
+
+          def is_twin_path(path: str) -> bool:
+              return (
+                  path.startswith(twin_prefixes)
+                  or path.startswith(twin_test_prefix)
+                  or path == twin_workflow
+              )
+
+          twin_only = bool(paths) and all(is_twin_path(path) for path in paths)
+          code = any(not is_twin_path(path) for path in paths)
           print(f"code={'true' if code else 'false'}")
+          for output in ("native", "dashboard", "packaging", "workflows"):
+              value = "false" if twin_only else os.environ[f"FILTER_{output.upper()}"]
+              print(f"{output}={value}")
           PY
 
   lint:

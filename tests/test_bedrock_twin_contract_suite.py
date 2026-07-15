@@ -31,7 +31,7 @@ def _read_workflow(name: str) -> str:
     return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 
 
-def _ci_code_result(paths: tuple[str, ...]) -> str:
+def _ci_routing_results(paths: tuple[str, ...]) -> dict[str, str]:
     workflow = _read_workflow("ci.yml")
     step_start = workflow.index("id: classify-code")
     script_start = workflow.index("run: |", step_start) + len("run: |\n")
@@ -49,6 +49,10 @@ def _ci_code_result(paths: tuple[str, ...]) -> str:
         environment = os.environ | {
             "CODE_FILES": json.dumps(paths),
             "GITHUB_OUTPUT": str(output_path),
+            "FILTER_NATIVE": "true",
+            "FILTER_DASHBOARD": "true",
+            "FILTER_PACKAGING": "true",
+            "FILTER_WORKFLOWS": "true",
         }
         result = subprocess.run(
             ("sh", "-c", "\n".join(script_lines)),
@@ -58,18 +62,33 @@ def _ci_code_result(paths: tuple[str, ...]) -> str:
             text=True,
         )
         assert result.returncode == 0, result.stderr
-        return output_path.read_text(encoding="utf-8").strip().split("=", maxsplit=1)[1]
+        return dict(
+            line.split("=", maxsplit=1)
+            for line in output_path.read_text(encoding="utf-8").splitlines()
+        )
 
 
 def test_ci_code_filter_excludes_twin_only_changes_and_keeps_mixed_changes() -> None:
     # Given: a diff made only of dedicated-twin inputs and a production-plus-twin diff.
     # When: CI executes its checked-in code-routing reducer for each changed-file list.
-    twin_only = _ci_code_result(TWIN_ONLY_PATHS)
-    mixed = _ci_code_result(MIXED_PATHS)
+    twin_only = _ci_routing_results(TWIN_ONLY_PATHS)
+    mixed = _ci_routing_results(MIXED_PATHS)
 
-    # Then: twin-only work cannot start general code jobs, while a production path still can.
-    assert twin_only == "false"
-    assert mixed == "true"
+    # Then: twin-only work cannot start any heavy job, while broad filters survive mixed diffs.
+    assert twin_only == {
+        "code": "false",
+        "native": "false",
+        "dashboard": "false",
+        "packaging": "false",
+        "workflows": "false",
+    }
+    assert mixed == {
+        "code": "true",
+        "native": "true",
+        "dashboard": "true",
+        "packaging": "true",
+        "workflows": "true",
+    }
 
 
 def test_rust_workflow_excludes_twin_inputs_but_includes_mixed_production_paths() -> None:
