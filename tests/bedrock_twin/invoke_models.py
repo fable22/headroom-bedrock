@@ -150,13 +150,53 @@ type ToolChoice = Annotated[
 ]
 
 
+class ClaudeMetadata(_StrictInvokeModel):
+    user_id: str | None = None
+
+
+class ClaudeOutputConfig(_StrictInvokeModel):
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+
+
+class ThinkingConfigDisabled(_StrictInvokeModel):
+    thinking_type: Literal["disabled"] = Field(alias="type")
+
+
+class ThinkingConfigEnabled(_StrictInvokeModel):
+    thinking_type: Literal["enabled"] = Field(alias="type")
+    budget_tokens: int = Field(ge=1024)
+    display: Literal["summarized", "omitted"] | None = None
+
+
+class ThinkingConfigAdaptive(_StrictInvokeModel):
+    thinking_type: Literal["adaptive"] = Field(alias="type")
+    display: Literal["summarized", "omitted"] | None = None
+
+
+type ThinkingConfig = Annotated[
+    ThinkingConfigDisabled | ThinkingConfigEnabled | ThinkingConfigAdaptive,
+    Field(discriminator="thinking_type"),
+]
+
+
+type ClaudeBeta = Literal[
+    "interleaved-thinking-2025-05-14",
+    "claude-code-20250219",
+    "effort-2025-11-24",
+]
+
+
 class ClaudeMessagesRequest(_StrictInvokeModel):
     anthropic_version: Literal["bedrock-2023-05-31"]
     messages: tuple[ClaudeMessage, ...] = Field(min_length=1)
     max_tokens: int = Field(ge=1)
     system: ClaudeSystemContent | None = None
-    tools: tuple[ClaudeToolDefinition, ...] | None = Field(default=None, min_length=1)
+    tools: tuple[ClaudeToolDefinition, ...] | None = None
     tool_choice: ToolChoice | None = None
+    metadata: ClaudeMetadata | None = None
+    anthropic_beta: tuple[ClaudeBeta, ...] | None = Field(default=None, min_length=1)
+    output_config: ClaudeOutputConfig | None = None
+    thinking: ThinkingConfig | None = None
     temperature: float | None = Field(default=None, ge=0)
     top_p: float | None = Field(default=None, ge=0)
     top_k: int | None = Field(default=None, ge=1)
@@ -185,7 +225,7 @@ class ClaudeMessagesRequest(_StrictInvokeModel):
 
 class InvokeHeaders(_StrictInvokeModel):
     content_type: str = Field(alias="content-type", min_length=1)
-    accept: str = Field(min_length=1)
+    accept: str | None = Field(default=None, min_length=1)
     trace: Literal["ENABLED", "DISABLED", "ENABLED_FULL"] | None = Field(
         alias="x-amzn-bedrock-trace", default=None
     )
@@ -223,6 +263,7 @@ _HEADER_NAMES: Final = frozenset(
     {
         "content-type",
         "accept",
+        "x-amzn-bedrock-accept",
         "x-amzn-bedrock-trace",
         "x-amzn-bedrock-performance-config-latency",
         "x-amzn-bedrock-service-tier",
@@ -247,7 +288,8 @@ def validate_headers(request: InvokeRequest) -> None:
         case InvokeRoute.INVOKE_MODEL_WITH_RESPONSE_STREAM:
             valid = (
                 request.headers.content_type == "application/json"
-                and request.headers.accept == "application/vnd.amazon.eventstream"
+                and request.headers.accept
+                in (None, "application/json", "application/vnd.amazon.eventstream")
             )
         case _:
             assert_never(request.route)
@@ -326,6 +368,14 @@ def fixture_request(fixture: InvokeFixture) -> InvokeRequest:
         for header in fixture.request.headers
         if header.name.casefold() in _HEADER_NAMES
     }
+    match fixture.route:
+        case InvokeRoute.INVOKE_MODEL:
+            pass
+        case InvokeRoute.INVOKE_MODEL_WITH_RESPONSE_STREAM:
+            if "x-amzn-bedrock-accept" in header_values:
+                header_values["accept"] = header_values.pop("x-amzn-bedrock-accept")
+        case _:
+            assert_never(fixture.route)
     try:
         headers = InvokeHeaders.model_validate(header_values)
     except ValidationError:
@@ -339,7 +389,7 @@ def fixture_request(fixture: InvokeFixture) -> InvokeRequest:
     )
 
 
-def invoke_headers(content_type: str, accept: str) -> InvokeHeaders:
+def invoke_headers(content_type: str, accept: str | None) -> InvokeHeaders:
     return InvokeHeaders.model_validate(
         {"content-type": content_type, "accept": accept},
     )

@@ -1,0 +1,316 @@
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Mapping
+from pathlib import Path
+
+import httpx
+import pytest
+
+from tests.bedrock_twin.app import TwinConfig
+from tests.bedrock_twin.drivers.claude_driver import (
+    CLAUDE_CODE_VERSION,
+    ClaudeDriver,
+    ClaudeDriverError,
+    ClaudeDriverFailure,
+    ClaudeInvocation,
+    ClaudeOutputFormat,
+    ClaudeRoute,
+    isolated_claude_environment,
+)
+from tests.bedrock_twin.reporting import LedgerSnapshot
+from tests.bedrock_twin.scenarios.headroom_runtime import running_headroom
+from tests.bedrock_twin.server import running_server
+
+MODEL_ID = "us.anthropic.claude-sonnet-4-6:0"
+FAKE_SECRET = "twin-test-secret-must-not-leak"
+REAL_SMOKE_ENABLED = os.environ.get("CLAUDE_BINARY_SMOKE") == "1"
+
+
+@pytest.fixture
+def fake_claude_binary(tmp_path: Path) -> Path:
+    binary = tmp_path / "fake-claude"
+    _ = binary.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+import time
+
+if "--version" in sys.argv:
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "2.1.209 (Claude Code)"))
+    raise SystemExit(0)
+
+mode = os.environ["FAKE_CLAUDE_MODE"]
+if mode == "timeout":
+    time.sleep(10)
+if mode == "nonzero":
+    sys.stderr.write("twin-test-secret-must-not-leak")
+    raise SystemExit(7)
+if mode == "stderr":
+    sys.stderr.write("twin-test-secret-must-not-leak")
+if mode == "interrupted":
+    os.kill(os.getpid(), signal.SIGINT)
+if mode == "malformed_stream":
+    print('{"type":')
+    raise SystemExit(0)
+if "stream-json" in sys.argv:
+    print(json.dumps({"type": "system"}))
+usage = {"input_tokens": 12, "output_tokens": 2}
+model_usage = {}
+if mode == "model_usage":
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    model_usage = {"model": {
+        "inputTokens": 0,
+        "outputTokens": 2,
+        "cacheReadInputTokens": 12,
+        "cacheCreationInputTokens": 0,
+    }}
+result = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "result": "TWIN_OK",
+    "num_turns": 1,
+    "duration_ms": 1,
+    "usage": usage,
+}
+if model_usage:
+    result["modelUsage"] = model_usage
+print(json.dumps(result))
+""",
+        encoding="utf-8",
+    )
+    _ = binary.chmod(0o755)
+    return binary
+
+
+def _environment(mode: str) -> dict[str, str]:
+    return {"PATH": os.environ["PATH"], "FAKE_CLAUDE_MODE": mode}
+
+
+def _invocation(
+    tmp_path: Path,
+    environment: Mapping[str, str],
+    output_format: ClaudeOutputFormat = ClaudeOutputFormat.JSON,
+) -> ClaudeInvocation:
+    return ClaudeInvocation(
+        prompt="Return TWIN_OK.",
+        model=MODEL_ID,
+        output_format=output_format,
+        timeout_seconds=0.1,
+        working_directory=tmp_path,
+        environment=environment,
+    )
+
+
+def test_fake_claude_driver_enforces_exact_version_and_summarizes_json_result(
+    fake_claude_binary: Path, tmp_path: Path
+) -> None:
+    # Given: the pinned fake binary emits the exact Claude Code version and a JSON result.
+    driver = ClaudeDriver(fake_claude_binary)
+    invocation = _invocation(tmp_path, _environment("success"))
+
+    # When: the driver verifies the executable then runs the headless command.
+    version = driver.verify_version(invocation.environment, tmp_path)
+    result = driver.run(invocation)
+
+    # Then: the only retained assistant data is structural metadata and a digest.
+    assert version.version == CLAUDE_CODE_VERSION
+    assert result.result_sha256 == hashlib.sha256(b"TWIN_OK").hexdigest()
+    assert result.result_bytes == len(b"TWIN_OK")
+    assert result.usage.input_tokens == 12
+    assert result.usage.output_tokens == 2
+    assert result.receipt.stderr_bytes == 0
+
+
+def test_fake_claude_driver_uses_model_usage_when_aggregate_usage_is_zero(
+    fake_claude_binary: Path, tmp_path: Path
+) -> None:
+    # Given: Claude's result envelope reports zero aggregate usage and nonzero per-model usage.
+    driver = ClaudeDriver(fake_claude_binary)
+    invocation = _invocation(tmp_path, _environment("model_usage"))
+
+    # When: the driver summarizes the successful result.
+    result = driver.run(invocation)
+
+    # Then: cache-read input and output counters retain nonzero usage provenance.
+    assert result.usage.input_tokens == 12
+    assert result.usage.output_tokens == 2
+
+
+def test_fake_claude_driver_rejects_a_version_other_than_2_1_209(
+    fake_claude_binary: Path, tmp_path: Path
+) -> None:
+    # Given: a binary which reports a previously pinned Claude Code release.
+    driver = ClaudeDriver(fake_claude_binary)
+    environment = {**_environment("success"), "FAKE_CLAUDE_VERSION": "2.1.208 (Claude Code)"}
+
+    # When / Then: version verification fails before any smoke invocation can run.
+    with pytest.raises(ClaudeDriverError) as captured:
+        _ = driver.verify_version(environment, tmp_path)
+
+    assert captured.value.reason is ClaudeDriverFailure.VERSION_MISMATCH
+
+
+@pytest.mark.parametrize(
+    ("mode", "output_format", "expected_reason"),
+    (
+        ("nonzero", ClaudeOutputFormat.JSON, ClaudeDriverFailure.NONZERO_EXIT),
+        ("stderr", ClaudeOutputFormat.JSON, ClaudeDriverFailure.UNEXPECTED_STDERR),
+        ("malformed_stream", ClaudeOutputFormat.STREAM_JSON, ClaudeDriverFailure.MALFORMED_STREAM),
+        ("interrupted", ClaudeOutputFormat.JSON, ClaudeDriverFailure.INTERRUPTED),
+    ),
+)
+def test_fake_claude_driver_rejects_invalid_process_outcomes(
+    fake_claude_binary: Path,
+    tmp_path: Path,
+    mode: str,
+    output_format: ClaudeOutputFormat,
+    expected_reason: ClaudeDriverFailure,
+) -> None:
+    # Given: a fake binary configured to produce one unsafe process outcome.
+    driver = ClaudeDriver(fake_claude_binary)
+    invocation = _invocation(tmp_path, _environment(mode), output_format)
+
+    # When / Then: the driver returns a typed failure without retaining output prose.
+    with pytest.raises(ClaudeDriverError) as captured:
+        _ = driver.run(invocation)
+
+    assert captured.value.reason is expected_reason
+    assert FAKE_SECRET not in str(captured.value)
+    assert FAKE_SECRET not in repr(captured.value)
+
+
+def test_fake_claude_driver_reports_missing_binary_and_bounded_timeout(tmp_path: Path) -> None:
+    # Given: one absent executable and one fake executable that never completes.
+    missing = ClaudeDriver(tmp_path / "missing-claude")
+    timeout_binary = tmp_path / "timeout-claude"
+    _ = timeout_binary.write_text("#!/bin/sh\nsleep 10\n", encoding="utf-8")
+    _ = timeout_binary.chmod(0o755)
+
+    # When / Then: both failures are typed and the timeout is bounded by the invocation.
+    with pytest.raises(ClaudeDriverError) as missing_error:
+        _ = missing.run(_invocation(tmp_path, _environment("success")))
+    with pytest.raises(ClaudeDriverError) as timeout_error:
+        _ = ClaudeDriver(timeout_binary).run(_invocation(tmp_path, _environment("timeout")))
+
+    assert missing_error.value.reason is ClaudeDriverFailure.MISSING_BINARY
+    assert timeout_error.value.reason is ClaudeDriverFailure.TIMED_OUT
+
+
+def test_isolated_claude_environment_owns_temporary_config_and_bedrock_route(
+    tmp_path: Path,
+) -> None:
+    # Given: a local Headroom endpoint and an inherited API-key credential that must not leak in.
+    route = ClaudeRoute(endpoint="http://127.0.0.1:8787", model=MODEL_ID, stream=True)
+    inherited = {"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": FAKE_SECRET}
+
+    # When: the driver creates the complete isolated Claude environment.
+    with isolated_claude_environment(route, inherited) as isolation:
+        config_directory = isolation.config_directory
+        root = isolation.root
+        invocation = _invocation(tmp_path, isolation.environment, ClaudeOutputFormat.STREAM_JSON)
+
+        # Then: the route has no host config or API-key path and blocks non-stream fallback.
+        assert isolation.environment["HOME"] == str(isolation.home)
+        assert isolation.environment["CLAUDE_CONFIG_DIR"] == str(config_directory)
+        assert isolation.environment["ANTHROPIC_BEDROCK_BASE_URL"] == route.endpoint
+        assert isolation.environment["CLAUDE_CODE_USE_BEDROCK"] == "1"
+        assert isolation.environment["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"] == "1"
+        assert "ANTHROPIC_API_KEY" not in isolation.environment
+        assert invocation.model == route.model
+
+    assert not root.exists()
+    assert not config_directory.exists()
+
+
+@pytest.mark.skipif(
+    not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
+)
+def test_real_claude_preflight_reports_persistence_deltas_without_assistant_prose(
+    tmp_path: Path,
+) -> None:
+    # Given: the installed Claude Code binary and the user's existing authenticated configuration.
+    driver = ClaudeDriver(Path(os.environ.get("CLAUDE_BINARY", "claude")))
+
+    # When: the bounded no-bare headless `hi` preflight executes.
+    preflight = driver.preflight(tmp_path)
+
+    # Then: version and a nonempty structural result are present while settings remain unchanged.
+    assert preflight.version.version == CLAUDE_CODE_VERSION
+    assert preflight.result.result_bytes > 0
+    assert preflight.before.settings == preflight.after.settings
+    assert preflight.before.history == preflight.after.history
+
+
+@pytest.mark.skipif(
+    not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
+)
+@pytest.mark.parametrize(
+    ("stream", "output_format", "expected_operation"),
+    (
+        (False, ClaudeOutputFormat.JSON, "InvokeModel"),
+        (True, ClaudeOutputFormat.STREAM_JSON, "InvokeModelWithResponseStream"),
+    ),
+)
+def test_real_claude_native_route_reaches_headroom_then_twin(
+    stream: bool,
+    output_format: ClaudeOutputFormat,
+    expected_operation: str,
+) -> None:
+    # Given: an unsigned local twin and a pinned Headroom Bedrock passthrough endpoint.
+    with running_server(TwinConfig(allow_unsigned=True)) as twin:
+        arguments = (
+            "--bedrock-api-url",
+            twin.base_url,
+            "--mode",
+            "token",
+            "--stateless",
+            "--no-cache",
+            "--no-rate-limit",
+        )
+        with running_headroom(twin.base_url, arguments) as runtime:
+            route = ClaudeRoute(endpoint=runtime.endpoint, model=MODEL_ID, stream=stream)
+            inherited = {"PATH": os.environ["PATH"]}
+            with isolated_claude_environment(route, inherited) as isolation:
+                root = isolation.root
+                driver = ClaudeDriver(Path(os.environ.get("CLAUDE_BINARY", "claude")))
+                version = driver.verify_version(isolation.environment, isolation.workspace)
+                result = driver.run(
+                    ClaudeInvocation(
+                        prompt="Return TWIN_OK.",
+                        model=route.model,
+                        output_format=output_format,
+                        timeout_seconds=60.0,
+                        working_directory=isolation.workspace,
+                        environment=isolation.environment,
+                    )
+                )
+            ledger = _ledger(twin.base_url)
+
+    # Then: the native route preserves result/usage provenance and stream never falls back.
+    inference_reports = tuple(report for report in ledger.reports if report.model_id is not None)
+    operations = tuple(report.operation for report in inference_reports)
+    target_operations = tuple(
+        report.operation for report in inference_reports if report.model_id == MODEL_ID
+    )
+    assert version.version == CLAUDE_CODE_VERSION
+    assert result.result_sha256 == hashlib.sha256(b"TWIN_OK").hexdigest()
+    assert result.usage.observed
+    assert expected_operation in operations
+    assert inference_reports
+    assert any(report.model_id == MODEL_ID for report in inference_reports)
+    if stream:
+        assert "InvokeModel" not in target_operations
+        assert "InvokeModelWithResponseStream" in target_operations
+    assert not root.exists()
+
+
+def _ledger(base_url: str) -> LedgerSnapshot:
+    with httpx.Client() as client:
+        response = client.get(f"{base_url}/__twin/ledger")
+    _ = response.raise_for_status()
+    return LedgerSnapshot.model_validate_json(response.content)

@@ -130,10 +130,21 @@ def test_ims_01_returns_smithy_chunks_for_native_text_and_tools() -> None:
     match transition.response:
         case InvokeStreamResponse(stream=stream, usage=usage):
             payloads = tuple(message.payload for message in decode_messages(stream))
+            events = stream_fixture_events(fixture)
             assert payloads == tuple(
                 json.dumps(event, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode()
-                for event in stream_fixture_events(fixture)
+                for event in events
             )
+            assert tuple(event["type"] for event in events) == (
+                "message_start",
+                "content_block_start",
+                "content_block_delta",
+                "content_block_stop",
+                "message_delta",
+                "message_stop",
+            )
+            assert b'"stop_sequence":null' in payloads[0]
+            assert b'"stop_sequence":null' in payloads[4]
             assert usage is not None
             assert usage.output_tokens == 2
         case InvokeJsonResponse() | InvokeErrorResponse():
@@ -256,6 +267,37 @@ def test_documented_native_fields_parse_when_present() -> None:
     assert request.tools is not None
     assert request.tools[0].name == "lookup"
     assert request.tools[0].strict is True
+
+
+def test_claude_code_extension_fields_parse_with_empty_tools() -> None:
+    # Given: the typed extension fields emitted by pinned Claude Code 2.1.209.
+    payload = b"""{
+        "anthropic_version":"bedrock-2023-05-31",
+        "max_tokens":4096,
+        "metadata":{"user_id":"opaque-user"},
+        "anthropic_beta":["interleaved-thinking-2025-05-14","claude-code-20250219","effort-2025-11-24"],
+        "output_config":{"effort":"high"},
+        "thinking":{"type":"enabled","budget_tokens":1024},
+        "tools":[],
+        "messages":[{"role":"user","content":"Return TWIN_OK."}]
+    }"""
+
+    # When: the strict native boundary parses the current Claude request.
+    request = parse_claude_messages(payload)
+
+    # Then: extensions remain typed while the explicitly empty tool set is retained.
+    assert request.tools == ()
+    assert request.metadata is not None
+    assert request.metadata.user_id == "opaque-user"
+    assert request.anthropic_beta == (
+        "interleaved-thinking-2025-05-14",
+        "claude-code-20250219",
+        "effort-2025-11-24",
+    )
+    assert request.output_config is not None
+    assert request.output_config.effort == "high"
+    assert request.thinking is not None
+    assert request.thinking.thinking_type == "enabled"
 
 
 def test_colon_suffixed_bedrock_model_id_constructs_request() -> None:

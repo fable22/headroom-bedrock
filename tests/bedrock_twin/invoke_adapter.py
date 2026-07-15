@@ -255,6 +255,8 @@ def _native_stream(model_path: str, usage: UsageLedger) -> bytes:
                 "id": "twin-message",
                 "model": model_path,
                 "role": "assistant",
+                "stop_reason": None,
+                "stop_sequence": None,
                 "type": "message",
                 "usage": {
                     "input_tokens": usage.total_input_tokens,
@@ -264,15 +266,22 @@ def _native_stream(model_path: str, usage: UsageLedger) -> bytes:
             "type": "message_start",
         },
         {
+            "content_block": {"text": "", "type": "text"},
+            "index": 0,
+            "type": "content_block_start",
+        },
+        {
             "delta": {"text": "TWIN_OK", "type": "text_delta"},
             "index": 0,
             "type": "content_block_delta",
         },
+        {"index": 0, "type": "content_block_stop"},
         {
-            "delta": {"stop_reason": "end_turn"},
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
             "type": "message_delta",
             "usage": {"output_tokens": usage.output_tokens},
         },
+        {"type": "message_stop"},
     )
     return b"".join(_chunk(message) for message in messages)
 

@@ -83,7 +83,7 @@ def test_invoke_and_stream_routes_emit_native_json_and_committed_eventstream_fra
             content=body,
             headers={
                 "content-type": "application/json",
-                "x-amzn-bedrock-accept": "application/vnd.amazon.eventstream",
+                "accept": "application/json",
             },
         )
 
@@ -94,7 +94,7 @@ def test_invoke_and_stream_routes_emit_native_json_and_committed_eventstream_fra
     assert stream.status_code == 200
     assert stream.headers["content-type"] == "application/vnd.amazon.eventstream"
     assert base64.b64decode(
-        _TEXT_DELTA_BYTES_PAYLOAD.validate_json(decode_messages(stream.content)[1].payload)["bytes"]
+        _TEXT_DELTA_BYTES_PAYLOAD.validate_json(decode_messages(stream.content)[2].payload)["bytes"]
     ) == (
         b'{"delta":{"text":"TWIN_OK","type":"text_delta"},"index":0,"type":"content_block_delta"}'
     )

@@ -196,8 +196,18 @@ class _StreamStop(BaseModel):
     usage: _StreamStopUsage
 
 
+class _StreamLifecycle(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore", frozen=True, strict=True)
+
+    event_type: Literal[
+        "content_block_start",
+        "content_block_stop",
+        "message_stop",
+    ] = Field(alias="type")
+
+
 type NativeStreamEvent = Annotated[
-    _StreamStart | _StreamText | _StreamStop,
+    _StreamStart | _StreamText | _StreamStop | _StreamLifecycle,
     Field(discriminator="event_type"),
 ]
 NATIVE_STREAM_EVENT: Final[TypeAdapter[NativeStreamEvent]] = TypeAdapter(NativeStreamEvent)
@@ -355,6 +365,8 @@ class BotocoreTwinDriver:
                     text_parts.append(delta.text)
                 case _StreamStop(usage=usage):
                     output_tokens = usage.output_tokens
+                case _StreamLifecycle():
+                    pass
         if input_tokens is None or output_tokens is None:
             raise DriverDecodeError(reason="incomplete_native_stream")
         return DecodedCompletion(

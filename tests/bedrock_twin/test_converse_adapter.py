@@ -20,6 +20,7 @@ from tests.bedrock_twin.converse_models import (
     ConverseFixtureError,
     ConverseStreamEventError,
     TextBlock,
+    ToolSpecBlock,
     ValidationException,
     load_converse_fixture,
 )
@@ -131,6 +132,27 @@ def test_cache_hit_reuses_the_normalized_converse_prefix_without_double_counting
     assert second.completion.usage.cache_read_input_tokens == 1200
     assert second.completion.usage.cache_write_input_tokens == 0
     assert second.completion.usage.total_tokens == 1214
+
+
+def test_tool_spec_accepts_the_documented_optional_description() -> None:
+    # Given: a public Converse tool specification with its optional description.
+    payload = (
+        b'{"toolConfig":{"tools":[{"toolSpec":{"name":"lookup",'
+        b'"description":"Look up a value.",'
+        b'"inputSchema":{"json":{"type":"object"}}}}]},'
+        b'"messages":[{"role":"user","content":[{"text":"Use the tool."}]}]}'
+    )
+
+    # When: the strict twin boundary parses the request.
+    request = parse_converse_request(payload)
+
+    # Then: the documented field survives without relaxing unrelated extras.
+    assert request.tool_config is not None
+    match request.tool_config.tools[0]:
+        case ToolSpecBlock(tool_spec=tool_spec):
+            assert tool_spec.description == "Look up a value."
+        case _:
+            pytest.fail("expected a tool specification")
 
 
 def test_cv_02_rejects_an_empty_or_malformed_json_pointer() -> None:

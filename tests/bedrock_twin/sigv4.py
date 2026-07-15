@@ -136,7 +136,11 @@ def _validate_signed_headers(
         return SigV4Rejection(reason=SigV4RejectionReason.MISSING_SIGNED_HEADER)
     if "x-amz-security-token" in headers and "x-amz-security-token" not in signed_headers:
         return SigV4Rejection(reason=SigV4RejectionReason.UNSIGNED_SESSION_CREDENTIAL)
-    if requires_stream_accept and "x-amzn-bedrock-accept" not in signed_headers:
+    if (
+        requires_stream_accept
+        and "x-amzn-bedrock-accept" in headers
+        and "x-amzn-bedrock-accept" not in signed_headers
+    ):
         return SigV4Rejection(reason=SigV4RejectionReason.UNSIGNED_STREAM_ACCEPT)
     return None
 

@@ -105,6 +105,19 @@ def test_static_sigv4_accepts_bedrock_runtime_credential_scope() -> None:
     assert result.service == "bedrock-runtime"
 
 
+def test_static_sigv4_accepts_stream_request_without_optional_bedrock_accept() -> None:
+    # Given: a signed stream request matching Claude Code's observed default headers.
+    body = _native_request_body()
+    headers = _sigv4_headers()
+
+    # When: the stream route inspects the request without X-Amzn-Bedrock-Accept.
+    result = inspect_sigv4(headers, body, region="us-east-1", requires_stream_accept=True)
+
+    # Then: the optional service-model member is not treated as mandatory signature input.
+    assert isinstance(result, SigV4Inspection)
+    assert "x-amzn-bedrock-accept" not in result.signed_headers
+
+
 def test_static_sigv4_rejects_wrong_service_payload_hash_and_unsigned_stream_header() -> None:
     # Given: three faulty variants of an otherwise valid static credential request.
     body = _native_request_body()

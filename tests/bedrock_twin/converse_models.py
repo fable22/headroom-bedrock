@@ -107,6 +107,7 @@ class ToolInputSchema(StrictConverseModel):
 
 class ToolSpec(StrictConverseModel):
     name: str = Field(min_length=1, max_length=64)
+    description: str | None = Field(default=None, min_length=1)
     input_schema: ToolInputSchema = Field(alias="inputSchema")
 
 
