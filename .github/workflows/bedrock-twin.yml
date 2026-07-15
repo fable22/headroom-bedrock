@@ -1,0 +1,49 @@
+name: Bedrock Twin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/bedrock_twin/**'
+      - 'tests/test_bedrock_twin_*.py'
+      - 'tests/parity/fixtures/bedrock_contracts/**'
+      - '.github/workflows/bedrock-twin.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/bedrock_twin/**'
+      - 'tests/test_bedrock_twin_*.py'
+      - 'tests/parity/fixtures/bedrock_contracts/**'
+      - '.github/workflows/bedrock-twin.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  twin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: tests/bedrock_twin/uv.lock
+      - name: Sync locked twin project
+        run: uv sync --locked --project tests/bedrock_twin
+      - name: Run twin and root scenarios
+        run: uv run --project tests/bedrock_twin pytest tests/bedrock_twin tests/test_bedrock_twin_*.py -q
+      - name: Check twin lint
+        run: uv run --project tests/bedrock_twin ruff check tests/bedrock_twin tests/test_bedrock_twin_*.py
+      - name: Check twin formatting
+        run: uv run --project tests/bedrock_twin ruff format --check tests/bedrock_twin tests/test_bedrock_twin_*.py
+      - name: Check twin types
+        run: uv run --project tests/bedrock_twin basedpyright --project tests/bedrock_twin/pyproject.toml tests/bedrock_twin tests/test_bedrock_twin_*.py
+      - name: Guard twin independence
+        run: >-
+          uv run --project tests/bedrock_twin python -c
+          "from pathlib import Path; from tests.bedrock_twin.import_guard import ensure_twin_independence; ensure_twin_independence(Path('tests/bedrock_twin'))"

@@ -5,19 +5,29 @@ on:
     branches: [ main, rust-rewrite ]
     paths:
       - 'crates/**'
+      - 'headroom/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'tests/parity/**'
+      - '!tests/bedrock_twin/**'
+      - '!tests/test_bedrock_twin_*.py'
+      - '!tests/parity/fixtures/bedrock_contracts/**'
+      - '!.github/workflows/bedrock-twin.yml'
       - 'Makefile'
       - '.github/workflows/rust.yml'
   pull_request:
     paths:
       - 'crates/**'
+      - 'headroom/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'tests/parity/**'
+      - '!tests/bedrock_twin/**'
+      - '!tests/test_bedrock_twin_*.py'
+      - '!tests/parity/fixtures/bedrock_contracts/**'
+      - '!.github/workflows/bedrock-twin.yml'
       - 'Makefile'
       - '.github/workflows/rust.yml'
   schedule:

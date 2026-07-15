@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      code: ${{ steps.filter.outputs.code }}
+      code: ${{ steps.classify-code.outputs.code }}
       native: ${{ steps.filter.outputs.native }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       packaging: ${{ steps.filter.outputs.packaging }}
@@ -52,6 +52,7 @@ jobs:
       - uses: dorny/paths-filter@v4
         id: filter
         with:
+          list-files: json
           filters: |
             code:
               - 'headroom/**'
@@ -100,6 +101,29 @@ jobs:
               - '.github/workflows/**'
             workflows:
               - '.github/workflows/**'
+      - id: classify-code
+        env:
+          CODE_FILES: ${{ steps.filter.outputs.code_files }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          paths = json.loads(os.environ["CODE_FILES"])
+          twin_prefixes = (
+              "tests/bedrock_twin/",
+              "tests/parity/fixtures/bedrock_contracts/",
+          )
+          twin_test_prefix = "tests/test_bedrock_twin_"
+          twin_workflow = ".github/workflows/bedrock-twin.yml"
+          code = any(
+              not path.startswith(twin_prefixes)
+              and not path.startswith(twin_test_prefix)
+              and path != twin_workflow
+              for path in paths
+          )
+          print(f"code={'true' if code else 'false'}")
+          PY
 
   lint:
     needs: changes
