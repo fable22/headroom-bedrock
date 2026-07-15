@@ -145,6 +145,8 @@ def test_ims_01_returns_smithy_chunks_for_native_text_and_tools() -> None:
             )
             assert b'"stop_sequence":null' in payloads[0]
             assert b'"stop_sequence":null' in payloads[4]
+            assert b'"cache_creation_input_tokens":0' in payloads[0]
+            assert b'"cache_read_input_tokens":0' in payloads[0]
             assert usage is not None
             assert usage.output_tokens == 2
         case InvokeJsonResponse() | InvokeErrorResponse():

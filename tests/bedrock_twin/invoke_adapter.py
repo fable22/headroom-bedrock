@@ -231,19 +231,25 @@ def _native_body(model_path: str, usage: UsageLedger) -> bytes:
 
 
 def _native_usage_json(usage: UsageLedger) -> str:
-    cache_creation_tokens = usage.cache_write_5m_input_tokens + usage.cache_write_1h_input_tokens
-    return (
-        "{"
-        '"cache_creation":{'
-        f'"ephemeral_1h_input_tokens":{usage.cache_write_1h_input_tokens},'
-        f'"ephemeral_5m_input_tokens":{usage.cache_write_5m_input_tokens}'
-        "},"
-        f'"cache_creation_input_tokens":{cache_creation_tokens},'
-        f'"cache_read_input_tokens":{usage.cache_read_input_tokens},'
-        f'"input_tokens":{usage.uncached_input_tokens},'
-        f'"output_tokens":{usage.output_tokens}'
-        "}"
+    return json.dumps(
+        _native_usage(usage, output_tokens=usage.output_tokens),
+        separators=(",", ":"),
+        sort_keys=True,
     )
+
+
+def _native_usage(usage: UsageLedger, *, output_tokens: int) -> JsonObject:
+    cache_creation_tokens = usage.cache_write_5m_input_tokens + usage.cache_write_1h_input_tokens
+    return {
+        "cache_creation": {
+            "ephemeral_1h_input_tokens": usage.cache_write_1h_input_tokens,
+            "ephemeral_5m_input_tokens": usage.cache_write_5m_input_tokens,
+        },
+        "cache_creation_input_tokens": cache_creation_tokens,
+        "cache_read_input_tokens": usage.cache_read_input_tokens,
+        "input_tokens": usage.uncached_input_tokens,
+        "output_tokens": output_tokens,
+    }
 
 
 def _native_stream(model_path: str, usage: UsageLedger) -> bytes:
@@ -258,10 +264,7 @@ def _native_stream(model_path: str, usage: UsageLedger) -> bytes:
                 "stop_reason": None,
                 "stop_sequence": None,
                 "type": "message",
-                "usage": {
-                    "input_tokens": usage.total_input_tokens,
-                    "output_tokens": 0,
-                },
+                "usage": _native_usage(usage, output_tokens=0),
             },
             "type": "message_start",
         },

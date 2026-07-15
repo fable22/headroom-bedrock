@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from tests.bedrock_twin.app import TwinConfig
+from tests.bedrock_twin.cache_ledger import LedgerBucket, LedgerReason
 from tests.bedrock_twin.drivers.claude_driver import (
     CLAUDE_CODE_VERSION,
     ClaudeDriver,
@@ -65,6 +66,9 @@ if mode in ("model_usage", "partial_model_usage"):
         "input_tokens": 0,
         "output_tokens": 2 if mode == "partial_model_usage" else 0,
     }
+    if mode == "partial_model_usage":
+        usage["cache_read_input_tokens"] = 0
+        usage["cache_creation_input_tokens"] = 0
     model_usage = {"model": {
         "inputTokens": 0,
         "outputTokens": 2,
@@ -147,6 +151,9 @@ def test_fake_claude_driver_uses_model_usage_for_zero_aggregate_counters(
     # Then: cache-read input and output counters retain nonzero usage provenance.
     assert result.usage.input_tokens == 12
     assert result.usage.output_tokens == 2
+    assert result.usage.cache_read_input_tokens == 12
+    assert result.usage.cache_creation_input_tokens == 0
+    assert result.usage.cache_counters_observed
 
 
 def test_fake_claude_driver_rejects_a_version_other_than_2_1_209(
@@ -245,14 +252,18 @@ def test_real_claude_preflight_reports_persistence_deltas_without_assistant_pros
     # Given: the installed Claude Code binary and the user's existing authenticated configuration.
     driver = ClaudeDriver(Path(os.environ.get("CLAUDE_BINARY", "claude")))
 
-    # When: the bounded no-bare headless `hi` preflight executes.
-    preflight = driver.preflight(tmp_path)
+    # When: two bounded no-bare headless `hi` preflights execute against the Max backend.
+    first = driver.preflight(tmp_path)
+    second = driver.preflight(tmp_path)
 
-    # Then: version and a nonempty structural result are present while settings remain unchanged.
-    assert preflight.version.version == CLAUDE_CODE_VERSION
-    assert preflight.result.result_bytes > 0
-    assert preflight.before.settings == preflight.after.settings
-    assert preflight.before.history == preflight.after.history
+    # Then: cache telemetry is observable without retaining prose or persistent session state.
+    assert first.version.version == CLAUDE_CODE_VERSION
+    assert first.result.result_bytes > 0
+    assert first.result.usage.cache_counters_observed
+    assert second.result.usage.cache_counters_observed
+    assert second.result.usage.cache_read_input_tokens > 0
+    assert first.before.settings == first.after.settings == second.after.settings
+    assert first.before.history == first.after.history == second.after.history
 
 
 @pytest.mark.skipif(
@@ -316,6 +327,52 @@ def test_real_claude_output_modes_reach_twin_over_native_stream_transport(
     assert "InvokeModel" not in target_operations
     assert "InvokeModelWithResponseStream" in target_operations
     assert not root.exists()
+
+
+@pytest.mark.skipif(
+    not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
+)
+def test_real_claude_repeated_headless_request_reuses_twin_cacheable_prefix() -> None:
+    # Given: one Twin and Headroom process retain state across two identical Claude invocations.
+    with running_server(TwinConfig(allow_unsigned=True)) as twin:
+        arguments = (
+            "--bedrock-api-url",
+            twin.base_url,
+            "--mode",
+            "token",
+            "--stateless",
+            "--no-cache",
+            "--no-rate-limit",
+        )
+        with running_headroom(twin.base_url, arguments) as runtime:
+            route = ClaudeRoute(endpoint=runtime.endpoint, model=MODEL_ID, stream=True)
+            with isolated_claude_environment(route, {"PATH": os.environ["PATH"]}) as isolation:
+                driver = ClaudeDriver(Path(os.environ.get("CLAUDE_BINARY", "claude")))
+                invocation = ClaudeInvocation(
+                    prompt="Return TWIN_OK.",
+                    model=route.model,
+                    output_format=ClaudeOutputFormat.JSON,
+                    timeout_seconds=60.0,
+                    working_directory=isolation.workspace,
+                    environment=isolation.environment,
+                )
+
+                # When: the same real Claude Code headless request runs twice.
+                first = driver.run(invocation)
+                second = driver.run(invocation)
+            ledger = _ledger(twin.base_url)
+
+    # Then: the actual cacheable prefix produces a deterministic Twin write followed by read.
+    assert tuple(event.bucket for event in ledger.ledger.events) == (
+        LedgerBucket.WRITE,
+        LedgerBucket.READ,
+    )
+    assert tuple(event.reason for event in ledger.ledger.events) == (
+        LedgerReason.FIRST_WRITE,
+        LedgerReason.CACHE_HIT,
+    )
+    assert first.usage.cache_creation_input_tokens > 0
+    assert second.usage.cache_read_input_tokens > 0
 
 
 def _ledger(base_url: str) -> LedgerSnapshot:

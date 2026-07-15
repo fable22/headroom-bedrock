@@ -73,10 +73,18 @@ class CommandReceipt:
 class ClaudeUsage:
     input_tokens: int
     output_tokens: int
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cache_counters_observed: bool = False
 
     @property
     def observed(self) -> bool:
-        return self.input_tokens > 0 or self.output_tokens > 0
+        return (
+            self.input_tokens > 0
+            or self.output_tokens > 0
+            or self.cache_read_input_tokens > 0
+            or self.cache_creation_input_tokens > 0
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +167,8 @@ class _OutputUsage(BaseModel):
 
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+    cache_read_input_tokens: int = Field(default=0, ge=0)
+    cache_creation_input_tokens: int = Field(default=0, ge=0)
 
 
 class _ModelUsage(BaseModel):
@@ -243,9 +253,44 @@ class ClaudeDriver:
             for item in envelope.model_usage.values()
         )
         model_output_tokens = sum(item.output_tokens for item in envelope.model_usage.values())
+        model_cache_read_input_tokens = sum(
+            item.cache_read_input_tokens for item in envelope.model_usage.values()
+        )
+        model_cache_creation_input_tokens = sum(
+            item.cache_creation_input_tokens for item in envelope.model_usage.values()
+        )
+        aggregate_cache_fields = {
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        }
+        aggregate_cache_counters_observed = bool(
+            aggregate_cache_fields & envelope.usage.model_fields_set
+        )
+        model_cache_counters_observed = any(
+            bool(aggregate_cache_fields & item.model_fields_set)
+            for item in envelope.model_usage.values()
+        )
+        cache_read_input_tokens = max(
+            envelope.usage.cache_read_input_tokens,
+            model_cache_read_input_tokens,
+        )
+        cache_creation_input_tokens = max(
+            envelope.usage.cache_creation_input_tokens,
+            model_cache_creation_input_tokens,
+        )
+        aggregate_input_tokens = (
+            envelope.usage.input_tokens
+            + envelope.usage.cache_read_input_tokens
+            + envelope.usage.cache_creation_input_tokens
+        )
         usage = ClaudeUsage(
-            input_tokens=envelope.usage.input_tokens or model_input_tokens,
+            input_tokens=max(aggregate_input_tokens, model_input_tokens),
             output_tokens=envelope.usage.output_tokens or model_output_tokens,
+            cache_read_input_tokens=cache_read_input_tokens,
+            cache_creation_input_tokens=cache_creation_input_tokens,
+            cache_counters_observed=(
+                aggregate_cache_counters_observed or model_cache_counters_observed
+            ),
         )
         return ClaudeResult(
             receipt=completed.receipt,
@@ -403,6 +448,7 @@ def _command(binary: Path, invocation: ClaudeInvocation) -> tuple[str, ...]:
         "--output-format",
         invocation.output_format.value,
         "--no-session-persistence",
+        "--exclude-dynamic-system-prompt-sections",
         "--safe-mode",
         "--tools",
         "",
