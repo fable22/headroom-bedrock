@@ -236,6 +236,9 @@ CLAUDE.md
 # Separate private repos — never commit here
 headroom-managed/
 
+# Private planning and machine-continuation evidence
+/.omo/
+
 # Local act testing (never commit test tokens)
 /.env.act
 .actrc.local
