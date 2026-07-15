@@ -15,6 +15,7 @@ from tests.bedrock_twin.scenarios.comparison import (
     classify_mismatches,
     deduplicate_mismatches,
 )
+from tests.bedrock_twin.scenarios.headroom_process import build_headroom_environment
 from tests.bedrock_twin.scenarios.headroom_runtime import (
     COMPRESSION_TOOL_RESULT,
     HEADROOM_COMMAND,
@@ -202,6 +203,37 @@ def test_stale_runtime_version_is_rejected_before_proxy_startup() -> None:
         assert error.reason == "stale_runtime_version"
     else:
         raise AssertionError("a stale runtime version must be rejected")
+
+
+def test_headroom_environment_does_not_inherit_unrelated_host_secrets(tmp_path: Path) -> None:
+    # Given: a host environment containing unrelated provider, cloud, and source-control secrets.
+    inherited = {
+        "PATH": "/usr/bin",
+        "LANG": "C.UTF-8",
+        "ANTHROPIC_API_KEY": "host-anthropic-secret",
+        "OPENAI_API_KEY": "host-openai-secret",
+        "AWS_PROFILE": "production",
+        "GITHUB_TOKEN": "host-github-secret",
+    }
+
+    # When: the loopback-only Headroom subprocess environment is built.
+    environment = build_headroom_environment(
+        tmp_path / "home",
+        tmp_path / "workspace",
+        8787,
+        "http://127.0.0.1:9999",
+        inherited,
+    )
+
+    # Then: required process context and Twin credentials remain without ambient secrets.
+    assert environment["PATH"] == "/usr/bin"
+    assert environment["LANG"] == "C.UTF-8"
+    assert environment["AWS_ACCESS_KEY_ID"] == "TWINHEADROOMACCESS"
+    assert environment["AWS_BEDROCK_RUNTIME_ENDPOINT"] == "http://127.0.0.1:9999"
+    assert "ANTHROPIC_API_KEY" not in environment
+    assert "OPENAI_API_KEY" not in environment
+    assert "AWS_PROFILE" not in environment
+    assert "GITHUB_TOKEN" not in environment
 
 
 def test_adapter_a_nonstream_adapter_b_converse_and_compression_report_every_observed_outcome(

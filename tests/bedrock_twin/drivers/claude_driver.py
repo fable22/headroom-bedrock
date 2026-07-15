@@ -38,6 +38,48 @@ _REMOVED_ENVIRONMENT_KEYS: Final = frozenset(
         "https_proxy",
     }
 )
+_MAX_SUBSCRIPTION_ENVIRONMENT_KEYS: Final = frozenset(
+    {
+        "ALL_PROXY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "COMSPEC",
+        "HOME",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOGNAME",
+        "NODE_EXTRA_CA_CERTS",
+        "NO_PROXY",
+        "PATH",
+        "PATHEXT",
+        "REQUESTS_CA_BUNDLE",
+        "SHELL",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TERM",
+        "TMP",
+        "TMPDIR",
+        "USER",
+        "USERPROFILE",
+        "WSL_DISTRO_NAME",
+        "WSL_INTEROP",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_STATE_HOME",
+        "all_proxy",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+    }
+)
 
 
 @unique
@@ -131,6 +173,14 @@ class IsolatedClaudeEnvironment:
 
 
 @dataclass(frozen=True, slots=True)
+class IsolatedMaxSubscriptionEnvironment:
+    root: Path
+    home: Path
+    config_directory: Path
+    environment: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
 class PersistenceDigest:
     sha256: str
     file_count: int
@@ -140,6 +190,7 @@ class PersistenceDigest:
 class ClaudePersistenceSnapshot:
     settings: PersistenceDigest
     history: PersistenceDigest
+    transcripts: PersistenceDigest
     projects: PersistenceDigest
     user_metadata: PersistenceDigest
 
@@ -248,9 +299,8 @@ class ClaudeDriver:
                 reason=ClaudeDriverFailure.MALFORMED_JSON,
                 receipt=completed.receipt,
             )
-        model_input_tokens = sum(
-            item.input_tokens + item.cache_read_input_tokens + item.cache_creation_input_tokens
-            for item in envelope.model_usage.values()
+        model_uncached_input_tokens = sum(
+            item.input_tokens for item in envelope.model_usage.values()
         )
         model_output_tokens = sum(item.output_tokens for item in envelope.model_usage.values())
         model_cache_read_input_tokens = sum(
@@ -258,6 +308,11 @@ class ClaudeDriver:
         )
         model_cache_creation_input_tokens = sum(
             item.cache_creation_input_tokens for item in envelope.model_usage.values()
+        )
+        model_total_input_tokens = (
+            model_uncached_input_tokens
+            + model_cache_read_input_tokens
+            + model_cache_creation_input_tokens
         )
         aggregate_cache_fields = {
             "cache_read_input_tokens",
@@ -284,7 +339,7 @@ class ClaudeDriver:
             + envelope.usage.cache_creation_input_tokens
         )
         usage = ClaudeUsage(
-            input_tokens=max(aggregate_input_tokens, model_input_tokens),
+            input_tokens=max(aggregate_input_tokens, model_total_input_tokens),
             output_tokens=envelope.usage.output_tokens or model_output_tokens,
             cache_read_input_tokens=cache_read_input_tokens,
             cache_creation_input_tokens=cache_creation_input_tokens,
@@ -307,24 +362,25 @@ class ClaudeDriver:
         working_directory: Path,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> ClaudePreflight:
-        environment = os.environ.copy()
-        before = capture_host_persistence(environment)
-        version = self.verify_version(environment, working_directory)
-        result = self.run(
-            ClaudeInvocation(
-                prompt="hi",
-                model="",
-                output_format=ClaudeOutputFormat.JSON,
-                timeout_seconds=timeout_seconds,
-                working_directory=working_directory,
-                environment=environment,
+        host_environment = max_subscription_environment(os.environ)
+        before = capture_host_persistence(host_environment)
+        with isolated_max_subscription_environment(host_environment) as isolation:
+            version = self.verify_version(isolation.environment, working_directory)
+            result = self.run(
+                ClaudeInvocation(
+                    prompt="hi",
+                    model="",
+                    output_format=ClaudeOutputFormat.JSON,
+                    timeout_seconds=timeout_seconds,
+                    working_directory=working_directory,
+                    environment=isolation.environment,
+                )
             )
-        )
         return ClaudePreflight(
             version=version,
             result=result,
             before=before,
-            after=capture_host_persistence(environment),
+            after=capture_host_persistence(host_environment),
         )
 
     def _execute(
@@ -385,6 +441,60 @@ class _ProcessTimeoutError(Exception):
 
 
 @contextmanager
+def isolated_max_subscription_environment(
+    inherited_environment: Mapping[str, str],
+) -> Iterator[IsolatedMaxSubscriptionEnvironment]:
+    source_home = Path(inherited_environment.get("HOME", str(Path.home())))
+    source_config = Path(
+        inherited_environment.get("CLAUDE_CONFIG_DIR", str(source_home / ".claude"))
+    )
+    with tempfile.TemporaryDirectory(prefix="headroom-claude-max-") as temporary:
+        root = Path(temporary)
+        home = root / "home"
+        config_directory = root / "claude-config"
+        cache_directory = root / "cache"
+        data_directory = root / "data"
+        state_directory = root / "state"
+        runtime_directory = root / "runtime"
+        temporary_directory = root / "tmp"
+        for directory in (
+            home,
+            config_directory,
+            cache_directory,
+            data_directory,
+            state_directory,
+            runtime_directory,
+            temporary_directory,
+        ):
+            directory.mkdir()
+        source_credentials = source_config / ".credentials.json"
+        if source_credentials.is_file():
+            credentials = config_directory / ".credentials.json"
+            _ = credentials.write_bytes(source_credentials.read_bytes())
+            credentials.chmod(0o600)
+        environment = max_subscription_environment(inherited_environment)
+        environment.update(
+            {
+                "HOME": str(home),
+                "USERPROFILE": str(home),
+                "XDG_CACHE_HOME": str(cache_directory),
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_DATA_HOME": str(data_directory),
+                "XDG_RUNTIME_DIR": str(runtime_directory),
+                "XDG_STATE_HOME": str(state_directory),
+                "TMPDIR": str(temporary_directory),
+                "CLAUDE_CONFIG_DIR": str(config_directory),
+            }
+        )
+        yield IsolatedMaxSubscriptionEnvironment(
+            root=root,
+            home=home,
+            config_directory=config_directory,
+            environment=environment,
+        )
+
+
+@contextmanager
 def isolated_claude_environment(
     route: ClaudeRoute, inherited_environment: Mapping[str, str]
 ) -> Iterator[IsolatedClaudeEnvironment]:
@@ -436,9 +546,18 @@ def capture_host_persistence(environment: Mapping[str, str]) -> ClaudePersistenc
     return ClaudePersistenceSnapshot(
         settings=_path_digest(config_directory / "settings.json"),
         history=_path_digest(config_directory / "history.jsonl"),
+        transcripts=_path_digest(config_directory / "transcripts"),
         projects=_path_digest(config_directory / "projects"),
         user_metadata=_path_digest(home / ".claude.json"),
     )
+
+
+def max_subscription_environment(inherited_environment: Mapping[str, str]) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in inherited_environment.items()
+        if key in _MAX_SUBSCRIPTION_ENVIRONMENT_KEYS
+    }
 
 
 def _command(binary: Path, invocation: ClaudeInvocation) -> tuple[str, ...]:

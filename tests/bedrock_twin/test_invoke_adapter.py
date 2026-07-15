@@ -85,6 +85,10 @@ def _native_request(
     )
 
 
+def _stream_start_payload(response: InvokeStreamResponse) -> bytes:
+    return tuple(decode_messages(response.stream))[0].payload
+
+
 @pytest.mark.parametrize("filename", ["IM-01.json", "IMS-01.json", "IM-02-cache.json"])
 def test_route_fixtures_round_trip_with_synthetic_provenance(filename: str) -> None:
     # Given: a committed Claude-native route fixture.
@@ -153,6 +157,45 @@ def test_ims_01_returns_smithy_chunks_for_native_text_and_tools() -> None:
             pytest.fail("stream fixture must return EventStream chunks")
         case _:
             assert_never(transition.response)
+
+
+def test_native_stream_cache_usage_transitions_from_write_to_two_reads() -> None:
+    # Given: one marked streaming request and a retained Twin cache ledger.
+    fixture = require_invoke_stream_fixture(_fixture("IMS-01.json"))
+    request = fixture_request(fixture).model_copy(
+        update={
+            "body": b'{"anthropic_version":"bedrock-2023-05-31","max_tokens":64,"system":[{"type":"text","text":"stable system","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"unchanged message"}]}'
+        }
+    )
+    first = execute_invoke(_state(fixture), request)
+    second = execute_invoke(
+        replace(first.state, clock=first.state.clock.advance(Seconds(1))),
+        request,
+    )
+
+    # When: the same request executes a third time inside the cache window.
+    third = execute_invoke(
+        replace(second.state, clock=second.state.clock.advance(Seconds(1))),
+        request,
+    )
+
+    # Then: wire usage and ledger provenance agree on one creation and two reads.
+    assert isinstance(first.response, InvokeStreamResponse)
+    assert isinstance(second.response, InvokeStreamResponse)
+    assert isinstance(third.response, InvokeStreamResponse)
+    first_payload = _stream_start_payload(first.response)
+    second_payload = _stream_start_payload(second.response)
+    third_payload = _stream_start_payload(third.response)
+    assert b'"cache_creation_input_tokens":1200' in first_payload
+    assert b'"cache_read_input_tokens":0' in first_payload
+    assert b'"cache_creation_input_tokens":0' in second_payload
+    assert b'"cache_read_input_tokens":1200' in second_payload
+    assert third_payload == second_payload
+    assert [event.bucket for event in third.state.cache_ledger.events] == [
+        LedgerBucket.WRITE,
+        LedgerBucket.READ,
+        LedgerBucket.READ,
+    ]
 
 
 def test_cache_hit_transitions_from_write_to_read_with_native_usage() -> None:

@@ -18,7 +18,10 @@ from tests.bedrock_twin.drivers.claude_driver import (
     ClaudeInvocation,
     ClaudeOutputFormat,
     ClaudeRoute,
+    capture_host_persistence,
     isolated_claude_environment,
+    isolated_max_subscription_environment,
+    max_subscription_environment,
 )
 from tests.bedrock_twin.reporting import LedgerSnapshot
 from tests.bedrock_twin.scenarios.headroom_runtime import running_headroom
@@ -61,7 +64,7 @@ if "stream-json" in sys.argv:
     print(json.dumps({"type": "system"}))
 usage = {"input_tokens": 12, "output_tokens": 2}
 model_usage = {}
-if mode in ("model_usage", "partial_model_usage"):
+if mode in ("model_usage", "partial_model_usage", "model_usage_with_uncached"):
     usage = {
         "input_tokens": 0,
         "output_tokens": 2 if mode == "partial_model_usage" else 0,
@@ -70,7 +73,7 @@ if mode in ("model_usage", "partial_model_usage"):
         usage["cache_read_input_tokens"] = 0
         usage["cache_creation_input_tokens"] = 0
     model_usage = {"model": {
-        "inputTokens": 0,
+        "inputTokens": 2 if mode == "model_usage_with_uncached" else 0,
         "outputTokens": 2,
         "cacheReadInputTokens": 12,
         "cacheCreationInputTokens": 0,
@@ -135,11 +138,15 @@ def test_fake_claude_driver_enforces_exact_version_and_summarizes_json_result(
     assert result.receipt.stderr_bytes == 0
 
 
-@pytest.mark.parametrize("mode", ("model_usage", "partial_model_usage"))
+@pytest.mark.parametrize(
+    ("mode", "expected_input_tokens"),
+    (("model_usage", 12), ("partial_model_usage", 12), ("model_usage_with_uncached", 14)),
+)
 def test_fake_claude_driver_uses_model_usage_for_zero_aggregate_counters(
     fake_claude_binary: Path,
     tmp_path: Path,
     mode: str,
+    expected_input_tokens: int,
 ) -> None:
     # Given: at least one aggregate counter is zero while per-model usage is complete.
     driver = ClaudeDriver(fake_claude_binary)
@@ -149,7 +156,7 @@ def test_fake_claude_driver_uses_model_usage_for_zero_aggregate_counters(
     result = driver.run(invocation)
 
     # Then: cache-read input and output counters retain nonzero usage provenance.
-    assert result.usage.input_tokens == 12
+    assert result.usage.input_tokens == expected_input_tokens
     assert result.usage.output_tokens == 2
     assert result.usage.cache_read_input_tokens == 12
     assert result.usage.cache_creation_input_tokens == 0
@@ -243,6 +250,81 @@ def test_isolated_claude_environment_owns_temporary_config_and_bedrock_route(
     assert not config_directory.exists()
 
 
+def test_max_subscription_environment_removes_provider_routing_and_unrelated_secrets(
+    tmp_path: Path,
+) -> None:
+    # Given: ambient provider routes and unrelated credentials surrounding intended Max auth.
+    inherited = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "claude-config"),
+        "CLAUDE_CODE_OAUTH_TOKEN": "intended-max-auth",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "ANTHROPIC_BEDROCK_BASE_URL": "https://bedrock.invalid",
+        "ANTHROPIC_API_KEY": FAKE_SECRET,
+        "AWS_PROFILE": "production",
+        "GITHUB_TOKEN": FAKE_SECRET,
+    }
+
+    # When: the bounded subscription preflight environment is constructed.
+    environment = max_subscription_environment(inherited)
+
+    # Then: only the intended auth/config locations survive; provider routing and secrets do not.
+    assert environment["HOME"] == str(tmp_path)
+    assert environment["CLAUDE_CONFIG_DIR"] == str(tmp_path / "claude-config")
+    assert environment["CLAUDE_CODE_OAUTH_TOKEN"] == "intended-max-auth"
+    assert "CLAUDE_CODE_USE_BEDROCK" not in environment
+    assert "ANTHROPIC_BEDROCK_BASE_URL" not in environment
+    assert "ANTHROPIC_API_KEY" not in environment
+    assert "AWS_PROFILE" not in environment
+    assert "GITHUB_TOKEN" not in environment
+
+
+def test_host_persistence_snapshot_detects_transcript_mutation(tmp_path: Path) -> None:
+    # Given: an otherwise empty Claude home captured before a transcript is written.
+    config_directory = tmp_path / ".claude"
+    transcripts = config_directory / "transcripts"
+    transcripts.mkdir(parents=True)
+    environment = {"HOME": str(tmp_path)}
+    before = capture_host_persistence(environment)
+
+    # When: Claude writes one transcript record.
+    _ = (transcripts / "run.jsonl").write_text('{"type":"result"}\n', encoding="utf-8")
+    after = capture_host_persistence(environment)
+
+    # Then: the persistence boundary observes the mutation without retaining transcript prose.
+    assert before.transcripts.file_count == 0
+    assert after.transcripts.file_count == 1
+    assert before.transcripts.sha256 != after.transcripts.sha256
+
+
+def test_isolated_max_environment_copies_only_credentials_and_removes_temporary_state(
+    tmp_path: Path,
+) -> None:
+    # Given: host Claude credentials alongside settings that must not enter the preflight sandbox.
+    host_home = tmp_path / "host-home"
+    host_config = host_home / ".claude"
+    host_config.mkdir(parents=True)
+    _ = (host_config / ".credentials.json").write_text('{"oauth":"token"}\n', encoding="utf-8")
+    _ = (host_config / "settings.json").write_text('{"private":true}\n', encoding="utf-8")
+    inherited = {"PATH": os.environ["PATH"], "HOME": str(host_home)}
+
+    # When: a Max subscription preflight environment is isolated.
+    with isolated_max_subscription_environment(inherited) as isolation:
+        root = isolation.root
+        credentials = isolation.config_directory / ".credentials.json"
+
+        # Then: only credentials cross the boundary and every writable location is temporary.
+        assert isolation.home != host_home
+        assert isolation.environment["HOME"] == str(isolation.home)
+        assert isolation.environment["CLAUDE_CONFIG_DIR"] == str(isolation.config_directory)
+        assert credentials.read_text(encoding="utf-8") == '{"oauth":"token"}\n'
+        assert credentials.stat().st_mode & 0o777 == 0o600
+        assert not (isolation.config_directory / "settings.json").exists()
+
+    assert not root.exists()
+
+
 @pytest.mark.skipif(
     not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
 )
@@ -260,10 +342,30 @@ def test_real_claude_preflight_reports_persistence_deltas_without_assistant_pros
     assert first.version.version == CLAUDE_CODE_VERSION
     assert first.result.result_bytes > 0
     assert first.result.usage.cache_counters_observed
+    assert first.result.usage.cache_creation_input_tokens > 0
     assert second.result.usage.cache_counters_observed
     assert second.result.usage.cache_read_input_tokens > 0
-    assert first.before.settings == first.after.settings == second.after.settings
-    assert first.before.history == first.after.history == second.after.history
+    assert (
+        first.before.settings
+        == first.after.settings
+        == second.before.settings
+        == second.after.settings
+    )
+    assert (
+        first.before.history == first.after.history == second.before.history == second.after.history
+    )
+    assert (
+        first.before.projects
+        == first.after.projects
+        == second.before.projects
+        == second.after.projects
+    )
+    assert (
+        first.before.user_metadata
+        == first.after.user_metadata
+        == second.before.user_metadata
+        == second.after.user_metadata
+    )
 
 
 @pytest.mark.skipif(
@@ -333,7 +435,7 @@ def test_real_claude_output_modes_reach_twin_over_native_stream_transport(
     not REAL_SMOKE_ENABLED, reason="set CLAUDE_BINARY_SMOKE=1 for the real Claude smoke"
 )
 def test_real_claude_repeated_headless_request_reuses_twin_cacheable_prefix() -> None:
-    # Given: one Twin and Headroom process retain state across two identical Claude invocations.
+    # Given: one Twin and Headroom process retain state across three identical Claude invocations.
     with running_server(TwinConfig(allow_unsigned=True)) as twin:
         arguments = (
             "--bedrock-api-url",
@@ -357,22 +459,26 @@ def test_real_claude_repeated_headless_request_reuses_twin_cacheable_prefix() ->
                     environment=isolation.environment,
                 )
 
-                # When: the same real Claude Code headless request runs twice.
+                # When: the same real Claude Code headless request runs three times.
                 first = driver.run(invocation)
                 second = driver.run(invocation)
+                third = driver.run(invocation)
             ledger = _ledger(twin.base_url)
 
-    # Then: the actual cacheable prefix produces a deterministic Twin write followed by read.
+    # Then: the actual cacheable prefix produces one write followed by two reads.
     assert tuple(event.bucket for event in ledger.ledger.events) == (
         LedgerBucket.WRITE,
+        LedgerBucket.READ,
         LedgerBucket.READ,
     )
     assert tuple(event.reason for event in ledger.ledger.events) == (
         LedgerReason.FIRST_WRITE,
         LedgerReason.CACHE_HIT,
+        LedgerReason.CACHE_HIT,
     )
     assert first.usage.cache_creation_input_tokens > 0
     assert second.usage.cache_read_input_tokens > 0
+    assert third.usage.cache_read_input_tokens > 0
 
 
 def _ledger(base_url: str) -> LedgerSnapshot:

@@ -7,7 +7,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +37,35 @@ RUN_HEADROOM_COMMAND: Final = subprocess.run
 SPAWN_HEADROOM_PROCESS: Final = subprocess.Popen
 SocketName = tuple[str, int]
 SOCKET_NAME: Final = TypeAdapter(SocketName)
+_PROCESS_ENVIRONMENT_KEYS: Final = frozenset(
+    {
+        "COMSPEC",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "NODE_EXTRA_CA_CERTS",
+        "PATH",
+        "PATHEXT",
+        "REQUESTS_CA_BUNDLE",
+        "SHELL",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TERM",
+        "TMP",
+        "TMPDIR",
+        "USER",
+        "UV_CACHE_DIR",
+        "UV_OFFLINE",
+        "UV_PYTHON",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_PYTHON_PREFERENCE",
+        "WSL_DISTRO_NAME",
+        "WSL_INTEROP",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +202,7 @@ def running_headroom(upstream: str, arguments: tuple[str, ...]) -> Iterator[Runn
         endpoint = _loopback_url(port)
         command = (*HEADROOM_COMMAND, "proxy", *arguments)
         log_path = workspace / "headroom.log"
-        environment = _environment(home, workspace, port, upstream)
+        environment = build_headroom_environment(home, workspace, port, upstream, os.environ)
         version = capture_runtime_version(workspace, environment)
         with log_path.open("wb") as log_file:
             process = SPAWN_HEADROOM_PROCESS(
@@ -215,17 +244,18 @@ def _free_port() -> int:
         return port
 
 
-def _environment(home: Path, workspace: Path, port: int, upstream: str) -> dict[str, str]:
-    environment = os.environ.copy()
-    for name in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        _ = environment.pop(name, None)
+def build_headroom_environment(
+    home: Path,
+    workspace: Path,
+    port: int,
+    upstream: str,
+    inherited_environment: Mapping[str, str],
+) -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in inherited_environment.items()
+        if key in _PROCESS_ENVIRONMENT_KEYS
+    }
     environment.update(
         {
             "HOME": str(home),
