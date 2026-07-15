@@ -10,6 +10,7 @@ from pydantic import TypeAdapter
 
 from tests.bedrock_twin.app import TwinConfig, create_app
 from tests.bedrock_twin.eventstream import decode_messages
+from tests.bedrock_twin.reporting import LedgerSnapshot
 from tests.bedrock_twin.server import running_server
 
 
@@ -157,3 +158,27 @@ def test_ledger_reset_and_parallel_ephemeral_servers_are_isolated() -> None:
     assert second_ledger.json()["request_count"] == 0
     assert reset.status_code == 200
     assert reset_ledger.json()["request_count"] == 0
+
+
+def test_ledger_reports_actual_usage_for_invoke_and_converse() -> None:
+    # Given: native and Converse requests accepted by the local twin.
+    with _unsigned_client() as client:
+        # When: both runtime routes complete successfully.
+        _ = client.post(
+            "/model/us.anthropic.claude-sonnet-4-6/invoke",
+            content=_native_request_body(),
+            headers={"content-type": "application/json", "accept": "application/json"},
+        )
+        _ = client.post(
+            "/model/anthropic.claude-sonnet-4-6/converse",
+            content=_converse_request_body(),
+            headers={"content-type": "application/json"},
+        )
+        ledger = client.get("/__twin/ledger")
+
+    # Then: report usage is actual adapter output, not a scenario-derived estimate.
+    reports = LedgerSnapshot.model_validate_json(ledger.content).reports
+    assert reports[0].usage is not None
+    assert reports[0].usage.total_input_tokens == 1200
+    assert reports[1].usage is not None
+    assert reports[1].usage.total_input_tokens == 12

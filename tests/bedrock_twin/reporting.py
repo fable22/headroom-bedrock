@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, ClassVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from tests.bedrock_twin.cache_ledger_serialization import LedgerDocument
+from tests.bedrock_twin.usage import UsageLedger
 
 if TYPE_CHECKING:
     from tests.bedrock_twin.sigv4 import SigV4Inspection
@@ -34,6 +35,7 @@ class RequestReport(_StrictReportModel):
     fault: str | None = None
     headers: tuple[ReportHeader, ...]
     sigv4: SigV4Report | None = None
+    usage: UsageLedger | None = None
 
 
 class LedgerSnapshot(_StrictReportModel):

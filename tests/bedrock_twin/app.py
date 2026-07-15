@@ -5,7 +5,7 @@ import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, override
+from typing import TYPE_CHECKING, Final, override
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -53,6 +53,9 @@ from tests.bedrock_twin.invoke_models import (
 )
 from tests.bedrock_twin.reporting import LedgerSnapshot, RequestReport, redact_headers, report_sigv4
 from tests.bedrock_twin.sigv4 import SigV4Inspection, SigV4Rejection, inspect_sigv4
+
+if TYPE_CHECKING:
+    from tests.bedrock_twin.usage import UsageLedger
 
 FIXTURE_ROOT: Final = Path(__file__).parents[1] / "parity" / "fixtures" / "bedrock_contracts"
 RUNTIME_OPERATIONS: Final = frozenset(
@@ -221,12 +224,14 @@ class TwinState:
     catalog: FixtureCatalog
     _ledger: CacheLedger
     _reports: tuple[RequestReport, ...]
+    _last_usage: UsageLedger | None
 
     def __init__(self, config: TwinConfig, catalog: FixtureCatalog) -> None:
         self.config = config
         self.catalog = catalog
         self._ledger = CacheLedger.empty(CACHE_POLICY)
         self._reports = ()
+        self._last_usage = None
 
     def invoke(self, fixture: InvokeFixture, request: InvokeRequest) -> InvokeResponse:
         state = InvokeState(
@@ -241,6 +246,13 @@ class TwinState:
         )
         transition = execute_invoke(state, request)
         self._ledger = transition.state.cache_ledger
+        match transition.response:
+            case InvokeJsonResponse(usage=usage):
+                self._last_usage = usage
+            case InvokeStreamResponse(usage=usage):
+                self._last_usage = usage
+            case InvokeErrorResponse():
+                self._last_usage = None
         return transition.response
 
     def converse(self, fixture: ConverseFixture, payload: bytes) -> ConverseCompletion:
@@ -252,6 +264,7 @@ class TwinState:
         )
         result = complete_converse(execution)
         self._ledger = result.cache_ledger
+        self._last_usage = result.usage_ledger
         return result.completion
 
     def record(self, record: RequestRecord) -> None:
@@ -264,8 +277,10 @@ class TwinState:
                 fault=None if record.fault is FaultKind.NONE else record.fault.value,
                 headers=redact_headers(record.headers),
                 sigv4=report_sigv4(record.inspection),
+                usage=self._last_usage,
             ),
         )
+        self._last_usage = None
 
     def snapshot(self) -> LedgerSnapshot:
         return LedgerSnapshot(
@@ -281,6 +296,7 @@ class TwinState:
     def reset(self) -> LedgerSnapshot:
         self._ledger = CacheLedger.empty(CACHE_POLICY)
         self._reports = ()
+        self._last_usage = None
         return self.snapshot()
 
     def _clock(self) -> FrozenClock:
